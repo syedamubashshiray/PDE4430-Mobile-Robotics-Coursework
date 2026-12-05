@@ -4,7 +4,7 @@
   <!-- Include inertia macros -->
   <xacro:include filename="$(find my_bot_description)/urdf/inertial_macros.xacro"/>
   <xacro:include filename="$(find my_bot_description)/urdf/my_bot.gazebo.xacro"/>
-  <!-- Robot dimensions -->
+  <xacro:include filename="$(find my_bot_description)/urdf/gripper.xacro"/>  <!-- Robot dimensions -->
   <xacro:property name="chassis_length" value="0.40"/>
   <xacro:property name="chassis_width" value="0.30"/>
   <xacro:property name="chassis_height" value="0.10"/>
@@ -196,5 +196,5 @@
     <child link="lidar_link"/>
     <origin xyz="0 0 0.09" rpy="0 0 0"/>
   </joint>
-
+<xacro:parallel_gripper parent="base_link"/>
 </robot>

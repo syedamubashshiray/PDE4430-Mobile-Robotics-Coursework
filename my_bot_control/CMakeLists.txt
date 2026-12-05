@@ -7,5 +7,9 @@ install(
   DIRECTORY config
   DESTINATION share/${PROJECT_NAME}
 )
-
+install(
+  PROGRAMS
+    scripts/gripper_keyboard.py
+  DESTINATION lib/${PROJECT_NAME}
+)
 ament_package()
