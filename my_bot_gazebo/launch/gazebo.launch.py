@@ -1,7 +1,6 @@
-import os
-
 from launch import LaunchDescription
-from launch.actions import IncludeLaunchDescription, TimerAction
+from launch.actions import IncludeLaunchDescription, RegisterEventHandler, TimerAction
+from launch.event_handlers import OnProcessExit
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import Command, PathJoinSubstitution
 from launch_ros.actions import Node
@@ -64,6 +63,38 @@ def generate_launch_description():
         actions=[spawn_robot]
     )
 
+    # Spawn joint_state_broadcaster and diff_drive_controller after robot spawns
+    spawn_jsb = Node(
+        package='controller_manager',
+        executable='spawner',
+        arguments=[
+            'joint_state_broadcaster',
+            '--controller-manager', '/controller_manager',
+            '--controller-manager-timeout', '60'
+        ],
+        parameters=[{'use_sim_time': True}],
+        output='screen'
+    )
+
+    spawn_diff_drive = Node(
+        package='controller_manager',
+        executable='spawner',
+        arguments=[
+            'diff_drive_controller',
+            '--controller-manager', '/controller_manager',
+            '--controller-manager-timeout', '60'
+        ],
+        parameters=[{'use_sim_time': True}],
+        output='screen'
+    )
+
+    after_spawn = RegisterEventHandler(
+        OnProcessExit(
+            target_action=spawn_robot,
+            on_exit=[spawn_jsb, spawn_diff_drive]
+        )
+    )
+
     # Bridge Gazebo simulation clock to ROS 2
     clock_bridge = Node(
         package='ros_gz_bridge',
@@ -78,5 +109,6 @@ def generate_launch_description():
         world,
         robot_state_publisher,
         clock_bridge,
-        delayed_spawn
+        delayed_spawn,
+        after_spawn
     ])
