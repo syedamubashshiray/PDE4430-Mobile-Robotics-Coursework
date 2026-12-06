@@ -1,118 +1,184 @@
 <?xml version="1.0"?>
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro">
 
-  <!-- ROS 2 CONTROL SYSTEM -->
-  <ros2_control name="MyBotSystem" type="system">
-
-    <!-- Hardware plugin -->
-    <hardware>
-      <plugin>gz_ros2_control/GazeboSimSystem</plugin>
-    </hardware>
-
-    <!-- LEFT GRIPPER FINGER -->
-    <joint name="left_finger_joint">
-      <command_interface name="position">
-        <param name="min">0.0</param>
-        <param name="max">0.06</param>
-      </command_interface>
-
-      <state_interface name="position"/>
-      <state_interface name="velocity"/>
-    </joint>
-
-    <!-- RIGHT GRIPPER FINGER -->
-    <joint name="right_finger_joint">
-      <command_interface name="position">
-        <param name="min">0.0</param>
-        <param name="max">0.06</param>
-      </command_interface>
-
-      <state_interface name="position"/>
-      <state_interface name="velocity"/>
-    </joint>
-
-    <!-- LEFT DRIVE WHEEL -->
-    <joint name="left_wheel_joint">
-      <command_interface name="velocity">
-        <param name="min">-10</param>
-        <param name="max">10</param>
-      </command_interface>
-
-      <state_interface name="position"/>
-      <state_interface name="velocity"/>
-    </joint>
-
-    <!-- RIGHT DRIVE WHEEL -->
-    <joint name="right_wheel_joint">
-      <command_interface name="velocity">
-        <param name="min">-10</param>
-        <param name="max">10</param>
-      </command_interface>
-
-      <state_interface name="position"/>
-      <state_interface name="velocity"/>
-    </joint>
-
-  </ros2_control>
-
-
-  <!-- GAZEBO ROS 2 CONTROL PLUGIN -->
-  <gazebo>
-    <plugin
-      filename="gz_ros2_control-system"
-      name="gz_ros2_control::GazeboSimROS2ControlPlugin">
-
-      <parameters>
-        $(find my_bot_control)/config/my_bot_controllers.yaml
-      </parameters>
-
-    </plugin>
+  <gazebo reference="chassis_link">
+    <visual>
+      <material>
+        <ambient>0.22 0.49 0.82 1.0</ambient>
+        <diffuse>0.22 0.49 0.82 1.0</diffuse>
+        <specular>0.15 0.15 0.15 1.0</specular>
+      </material>
+    </visual>
+    <mu1>0.2</mu1>
+    <mu2>0.2</mu2>
   </gazebo>
 
+  <gazebo reference="adapter_link">
+    <visual>
+      <material>
+        <ambient>0.22 0.24 0.27 1.0</ambient>
+        <diffuse>0.22 0.24 0.27 1.0</diffuse>
+        <specular>0.15 0.15 0.15 1.0</specular>
+      </material>
+    </visual>
+    <mu1>0.4</mu1>
+    <mu2>0.4</mu2>
+  </gazebo>
 
-  <!-- 2D LIDAR SENSOR -->
+  <gazebo reference="gripper_mount_link">
+    <visual>
+      <material>
+        <ambient>0.22 0.49 0.82 1.0</ambient>
+        <diffuse>0.22 0.49 0.82 1.0</diffuse>
+        <specular>0.15 0.15 0.15 1.0</specular>
+      </material>
+    </visual>
+    <mu1>0.4</mu1>
+    <mu2>0.4</mu2>
+  </gazebo>
+
+  <gazebo reference="left_finger_link">
+    <visual>
+      <material>
+        <ambient>0.22 0.49 0.82 1.0</ambient>
+        <diffuse>0.22 0.49 0.82 1.0</diffuse>
+        <specular>0.15 0.15 0.15 1.0</specular>
+      </material>
+    </visual>
+    <mu1>0.8</mu1>
+    <mu2>0.8</mu2>
+    <kp>1000000.0</kp>
+    <kd>100.0</kd>
+  </gazebo>
+
+  <gazebo reference="right_finger_link">
+    <visual>
+      <material>
+        <ambient>0.22 0.49 0.82 1.0</ambient>
+        <diffuse>0.22 0.49 0.82 1.0</diffuse>
+        <specular>0.15 0.15 0.15 1.0</specular>
+      </material>
+    </visual>
+    <mu1>0.8</mu1>
+    <mu2>0.8</mu2>
+    <kp>1000000.0</kp>
+    <kd>100.0</kd>
+  </gazebo>
+
+  <gazebo reference="left_wheel_link">
+    <visual>
+      <material>
+        <ambient>0.10 0.10 0.12 1.0</ambient>
+        <diffuse>0.10 0.10 0.12 1.0</diffuse>
+        <specular>0.10 0.10 0.10 1.0</specular>
+      </material>
+    </visual>
+    <mu1>1.0</mu1>
+    <mu2>1.0</mu2>
+    <kp>1000000.0</kp>
+    <kd>100.0</kd>
+  </gazebo>
+
+  <gazebo reference="right_wheel_link">
+    <visual>
+      <material>
+        <ambient>0.10 0.10 0.12 1.0</ambient>
+        <diffuse>0.10 0.10 0.12 1.0</diffuse>
+        <specular>0.10 0.10 0.10 1.0</specular>
+      </material>
+    </visual>
+    <mu1>1.0</mu1>
+    <mu2>1.0</mu2>
+    <kp>1000000.0</kp>
+    <kd>100.0</kd>
+  </gazebo>
+
+  <gazebo reference="caster_wheel_link">
+    <visual>
+      <material>
+        <ambient>0.22 0.24 0.27 1.0</ambient>
+        <diffuse>0.22 0.24 0.27 1.0</diffuse>
+        <specular>0.10 0.10 0.10 1.0</specular>
+      </material>
+    </visual>
+    <mu1>0.05</mu1>
+    <mu2>0.05</mu2>
+    <kp>1000000.0</kp>
+    <kd>100.0</kd>
+  </gazebo>
+
   <gazebo reference="lidar_link">
-
+    <visual>
+      <material>
+        <ambient>0.78 0.14 0.14 1.0</ambient>
+        <diffuse>0.78 0.14 0.14 1.0</diffuse>
+        <specular>0.20 0.20 0.20 1.0</specular>
+      </material>
+    </visual>
     <sensor name="lidar" type="gpu_lidar">
-
-      <gz_frame_id>lidar_link</gz_frame_id>
-      <topic>scan</topic>
-      <update_rate>10</update_rate>
       <always_on>true</always_on>
-      <visualize>true</visualize>
-
-      <lidar>
+      <update_rate>10</update_rate>
+      <topic>scan</topic>
+      <gz_frame_id>lidar_link</gz_frame_id>
+      <ray>
         <scan>
           <horizontal>
             <samples>360</samples>
-            <resolution>1</resolution>
-            <min_angle>${-pi}</min_angle>
-            <max_angle>${pi}</max_angle>
+            <resolution>1.0</resolution>
+            <min_angle>-3.14159265</min_angle>
+            <max_angle>3.14159265</max_angle>
           </horizontal>
-
-          <vertical>
-            <samples>1</samples>
-            <resolution>1</resolution>
-            <min_angle>0</min_angle>
-            <max_angle>0</max_angle>
-          </vertical>
         </scan>
-
         <range>
           <min>0.12</min>
           <max>8.0</max>
           <resolution>0.01</resolution>
         </range>
-
-        <noise>
-          <type>gaussian</type>
-          <mean>0.0</mean>
-          <stddev>0.01</stddev>
-        </noise>
-
-      </lidar>
+      </ray>
     </sensor>
+  </gazebo>
 
+  <gazebo reference="camera_link">
+    <visual>
+      <material>
+        <ambient>0.10 0.10 0.12 1.0</ambient>
+        <diffuse>0.10 0.10 0.12 1.0</diffuse>
+        <specular>0.15 0.15 0.15 1.0</specular>
+      </material>
+    </visual>
+    <sensor name="camera" type="camera">
+      <always_on>true</always_on>
+      <update_rate>15</update_rate>
+      <topic>camera/image_raw</topic>
+      <gz_frame_id>camera_link</gz_frame_id>
+      <camera>
+        <horizontal_fov>1.0472</horizontal_fov>
+        <image>
+          <width>640</width>
+          <height>480</height>
+          <format>R8G8B8</format>
+        </image>
+        <clip>
+          <near>0.05</near>
+          <far>10.0</far>
+        </clip>
+      </camera>
+    </sensor>
+  </gazebo>
+
+  <gazebo>
+
+    <plugin filename="gz-sim-joint-state-publisher-system" name="gz::sim::systems::JointStatePublisher">
+      <topic>joint_states</topic>
+      <joint_name>left_wheel_joint</joint_name>
+      <joint_name>right_wheel_joint</joint_name>
+      <joint_name>left_finger_joint</joint_name>
+      <joint_name>right_finger_joint</joint_name>
+    </plugin>
+
+    <plugin filename="gz_ros2_control-system" name="gz_ros2_control::GazeboSimROS2ControlPlugin">
+      <parameters>$(find my_bot_control)/config/my_bot_controllers.yaml</parameters>
+    </plugin>
   </gazebo>
 
 </robot>

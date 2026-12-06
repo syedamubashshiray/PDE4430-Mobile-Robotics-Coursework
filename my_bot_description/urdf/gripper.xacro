@@ -1,113 +1,104 @@
+<?xml version="1.0"?>
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro">
 
-  <xacro:macro name="parallel_gripper" params="parent">
+  <!-- Gripper dimensions (meters) -->
+  <xacro:property name="mount_length" value="0.015"/>
+  <xacro:property name="mount_width" value="0.22"/>
+  <xacro:property name="mount_height" value="0.05"/>
+  <xacro:property name="mount_mass" value="0.15"/>
 
-    <!-- Fixed gripper mounting plate -->
-    <link name="gripper_mount">
-      <inertial>
-        <origin xyz="0 0 0"/>
-        <mass value="0.15"/>
-        <inertia ixx="0.0005" ixy="0" ixz="0"
-                 iyy="0.0005" iyz="0" izz="0.0005"/>
-      </inertial>
+  <xacro:property name="finger_length" value="0.13"/>
+  <xacro:property name="finger_width" value="0.022"/>
+  <xacro:property name="finger_height" value="0.045"/>
+  <xacro:property name="finger_mass" value="0.08"/>
+  <xacro:property name="finger_base_y" value="0.065"/>
 
-      <visual>
-        <geometry>
-          <box size="0.04 0.12 0.06"/>
-        </geometry>
-        <material name="dark_grey">
-          <color rgba="0.18 0.18 0.18 1"/>
-        </material>
-      </visual>
+  <xacro:property name="mount_x_offset" value="${adapter_length / 2.0 + mount_length / 2.0}"/>
+  <xacro:property name="finger_x_offset" value="${mount_length / 2.0 + finger_length / 2.0}"/>
 
-      <collision>
-        <geometry>
-          <box size="0.04 0.12 0.06"/>
-        </geometry>
-      </collision>
-    </link>
+  <!-- Gripper Mounting Plate attached to front of adapter_link -->
+  <joint name="gripper_mount_joint" type="fixed">
+    <parent link="adapter_link"/>
+    <child link="gripper_mount_link"/>
+    <origin xyz="${mount_x_offset} 0.0 0.0" rpy="0.0 0.0 0.0"/>
+  </joint>
 
-    <!-- Attach mount to the front of the chassis -->
-    <joint name="gripper_mount_joint" type="fixed">
-      <parent link="${parent}"/>
-      <child link="gripper_mount"/>
-      <origin xyz="0.18 0 0" rpy="0 0 0"/>
-    </joint>
+  <link name="gripper_mount_link">
+    <visual>
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <geometry>
+        <box size="${mount_length} ${mount_width} ${mount_height}"/>
+      </geometry>
+      <material name="bot_blue"/>
+    </visual>
+    <collision>
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <geometry>
+        <box size="${mount_length} ${mount_width} ${mount_height}"/>
+      </geometry>
+    </collision>
+    <xacro:box_inertial mass="${mount_mass}" x="${mount_length}" y="${mount_width}" z="${mount_height}">
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+    </xacro:box_inertial>
+  </link>
 
-    <!-- LEFT FINGER -->
-    <link name="left_finger_link">
-      <inertial>
-        <origin xyz="0 0 0"/>
-        <mass value="0.05"/>
-        <inertia ixx="0.0001" ixy="0" ixz="0"
-                 iyy="0.0001" iyz="0" izz="0.0001"/>
-      </inertial>
+  <!-- Left Parallel Finger (prismatic along +Y to open, -Y to close) -->
+  <joint name="left_finger_joint" type="prismatic">
+    <parent link="gripper_mount_link"/>
+    <child link="left_finger_link"/>
+    <origin xyz="${finger_x_offset} ${finger_base_y} 0.0" rpy="0.0 0.0 0.0"/>
+    <axis xyz="0.0 1.0 0.0"/>
+    <limit lower="-0.04" upper="0.04" effort="20.0" velocity="0.15"/>
+    <dynamics damping="0.5" friction="0.5"/>
+  </joint>
 
-      <visual>
-        <origin xyz="0.04 0 0"/>
-        <geometry>
-          <box size="0.08 0.018 0.06"/>
-        </geometry>
-        <material name="left_finger_blue">
-          <color rgba="0.1 0.3 0.8 1"/>
-        </material>
-      </visual>
+  <link name="left_finger_link">
+    <visual>
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <geometry>
+        <box size="${finger_length} ${finger_width} ${finger_height}"/>
+      </geometry>
+      <material name="bot_blue"/>
+    </visual>
+    <collision>
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <geometry>
+        <box size="${finger_length} ${finger_width} ${finger_height}"/>
+      </geometry>
+    </collision>
+    <xacro:box_inertial mass="${finger_mass}" x="${finger_length}" y="${finger_width}" z="${finger_height}">
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+    </xacro:box_inertial>
+  </link>
 
-      <collision>
-        <origin xyz="0.04 0 0"/>
-        <geometry>
-          <box size="0.08 0.018 0.06"/>
-        </geometry>
-      </collision>
-    </link>
+  <!-- Right Parallel Finger (prismatic along +Y/-Y opposite to left finger) -->
+  <joint name="right_finger_joint" type="prismatic">
+    <parent link="gripper_mount_link"/>
+    <child link="right_finger_link"/>
+    <origin xyz="${finger_x_offset} ${-finger_base_y} 0.0" rpy="0.0 0.0 0.0"/>
+    <axis xyz="0.0 1.0 0.0"/>
+    <limit lower="-0.04" upper="0.04" effort="20.0" velocity="0.15"/>
+    <dynamics damping="0.5" friction="0.5"/>
+  </joint>
 
-    <!-- RIGHT FINGER -->
-    <link name="right_finger_link">
-      <inertial>
-        <origin xyz="0 0 0"/>
-        <mass value="0.05"/>
-        <inertia ixx="0.0001" ixy="0" ixz="0"
-                 iyy="0.0001" iyz="0" izz="0.0001"/>
-      </inertial>
+  <link name="right_finger_link">
+    <visual>
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <geometry>
+        <box size="${finger_length} ${finger_width} ${finger_height}"/>
+      </geometry>
+      <material name="bot_blue"/>
+    </visual>
+    <collision>
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <geometry>
+        <box size="${finger_length} ${finger_width} ${finger_height}"/>
+      </geometry>
+    </collision>
+    <xacro:box_inertial mass="${finger_mass}" x="${finger_length}" y="${finger_width}" z="${finger_height}">
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+    </xacro:box_inertial>
+  </link>
 
-      <visual>
-        <origin xyz="0.04 0 0"/>
-        <geometry>
-          <box size="0.08 0.018 0.06"/>
-        </geometry>
-        <material name="right_finger_blue">
-          <color rgba="0.1 0.3 0.8 1"/>
-        </material>
-      </visual>
-
-      <collision>
-        <origin xyz="0.04 0 0"/>
-        <geometry>
-          <box size="0.08 0.018 0.06"/>
-        </geometry>
-      </collision>
-    </link>
-
-    <!-- LEFT PRISMATIC JOINT -->
-    <joint name="left_finger_joint" type="prismatic">
-      <parent link="gripper_mount"/>
-      <child link="left_finger_link"/>
-      <origin xyz="0.015 -0.009 0" rpy="0 0 0"/>
-      <axis xyz="0 -1 0"/>
-      <limit lower="0" upper="0.06" effort="20" velocity="0.1"/>
-      <dynamics damping="2.0" friction="0.2"/>
-    </joint>
-
-    <!-- RIGHT PRISMATIC JOINT -->
-    <joint name="right_finger_joint" type="prismatic">
-      <parent link="gripper_mount"/>
-      <child link="right_finger_link"/>
-      <origin xyz="0.015 0.009 0" rpy="0 0 0"/>
-      <axis xyz="0 1 0"/>
-      <limit lower="0" upper="0.06" effort="20" velocity="0.1"/>
-      <dynamics damping="2.0" friction="0.2"/>
-    </joint>
-
-  </xacro:macro>
-
+  
 </robot>

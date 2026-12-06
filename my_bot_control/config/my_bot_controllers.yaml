@@ -43,7 +43,7 @@ diff_drive_controller:
 
     # Stop the wheels if no command arrives for this long (seconds)
     cmd_vel_timeout: 0.5
-
+    use_stamped_vel: true
     # Speed and acceleration limits
     linear.x.has_velocity_limits: true
     linear.x.max_velocity: 0.5
