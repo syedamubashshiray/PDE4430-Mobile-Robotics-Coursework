@@ -1,0 +1,101 @@
+<?xml version="1.0"?>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
+
+  <xacro:macro name="sensors"
+               params="parent:=base_link base_z_above_ground:=0.0
+                       lidar_x:=0.05 lidar_z:=0.24
+                       camera_x:=0.12 camera_z:=0.30 camera_pitch:=0.26">
+
+    <link name="lidar_link">
+      <visual>
+        <geometry><cylinder radius="0.035" length="0.04"/></geometry>
+        <material name="lidar_black"><color rgba="0.1 0.1 0.1 1.0"/></material>
+      </visual>
+      <collision>
+        <geometry><cylinder radius="0.035" length="0.04"/></geometry>
+      </collision>
+      <inertial>
+        <mass value="0.10"/>
+        <inertia ixx="${0.10/12.0*(3*0.035*0.035+0.04*0.04)}" ixy="0" ixz="0"
+                 iyy="${0.10/12.0*(3*0.035*0.035+0.04*0.04)}" iyz="0"
+                 izz="${0.5*0.10*0.035*0.035}"/>
+      </inertial>
+    </link>
+
+    <joint name="lidar_joint" type="fixed">
+      <parent link="${parent}"/>
+      <child link="lidar_link"/>
+      <origin xyz="${lidar_x} 0 ${lidar_z - base_z_above_ground}" rpy="0 0 0"/>
+    </joint>
+
+    <gazebo reference="lidar_link">
+      <sensor name="lidar" type="gpu_lidar">
+        <topic>scan</topic>
+        <gz_frame_id>lidar_link</gz_frame_id>
+        <update_rate>10</update_rate>
+        <always_on>true</always_on>
+        <visualize>false</visualize>
+        <lidar>
+          <scan>
+            <horizontal>
+              <samples>360</samples>
+              <resolution>1</resolution>
+              <min_angle>-3.14159</min_angle>
+              <max_angle>3.14159</max_angle>
+            </horizontal>
+          </scan>
+          <range>
+            <min>0.12</min>
+            <max>10.0</max>
+            <resolution>0.01</resolution>
+          </range>
+        </lidar>
+      </sensor>
+    </gazebo>
+
+    <link name="camera_link">
+      <visual>
+        <geometry><box size="0.03 0.06 0.03"/></geometry>
+        <material name="camera_blue"><color rgba="0.1 0.2 0.8 1.0"/></material>
+      </visual>
+      <collision>
+        <geometry><box size="0.03 0.06 0.03"/></geometry>
+      </collision>
+      <inertial>
+        <mass value="0.05"/>
+        <inertia ixx="${0.05/12.0*(0.06*0.06+0.03*0.03)}" ixy="0" ixz="0"
+                 iyy="${0.05/12.0*(0.03*0.03+0.03*0.03)}" iyz="0"
+                 izz="${0.05/12.0*(0.03*0.03+0.06*0.06)}"/>
+      </inertial>
+    </link>
+
+    <joint name="camera_joint" type="fixed">
+      <parent link="${parent}"/>
+      <child link="camera_link"/>
+      <origin xyz="${camera_x} 0 ${camera_z - base_z_above_ground}" rpy="0 ${camera_pitch} 0"/>
+    </joint>
+
+    <link name="camera_optical_link"/>
+    <joint name="camera_optical_joint" type="fixed">
+      <parent link="camera_link"/>
+      <child link="camera_optical_link"/>
+      <origin xyz="0 0 0" rpy="${-pi/2} 0 ${-pi/2}"/>
+    </joint>
+
+    <gazebo reference="camera_link">
+      <sensor name="camera" type="camera">
+        <topic>camera/image_raw</topic>
+        <gz_frame_id>camera_optical_link</gz_frame_id>
+        <update_rate>15</update_rate>
+        <always_on>true</always_on>
+        <camera>
+          <horizontal_fov>1.2</horizontal_fov>
+          <image><width>640</width><height>480</height><format>R8G8B8</format></image>
+          <clip><near>0.05</near><far>10.0</far></clip>
+        </camera>
+      </sensor>
+    </gazebo>
+
+  </xacro:macro>
+
+</robot>
