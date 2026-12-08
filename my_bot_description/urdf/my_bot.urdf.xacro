@@ -32,8 +32,12 @@
 
   <!-- Include helper macros, gripper, and Gazebo configuration after properties -->
   <xacro:include filename="$(find my_bot_description)/urdf/inertial_macros.xacro"/>
+  <!-- Step 2: gripper disabled for pusher design
   <xacro:include filename="$(find my_bot_description)/urdf/gripper.xacro"/>
+  -->
   <xacro:include filename="$(find my_bot_description)/urdf/my_bot.gazebo.xacro"/>
+  <xacro:include filename="$(find my_bot_description)/urdf/pusher.xacro"/>
+  <xacro:include filename="$(find my_bot_description)/urdf/sensors.xacro"/>
 
   <!-- Colours (matching image blue, dark grey, red, black) -->
   <material name="bot_blue">
@@ -172,57 +176,10 @@
     </xacro:sphere_inertial>
   </link>
 
-  <!-- Red LiDAR Mounted on Top of Chassis -->
-  <joint name="lidar_joint" type="fixed">
-    <parent link="chassis_link"/>
-    <child link="lidar_link"/>
-    <origin xyz="0.0 0.0 ${chassis_height / 2.0 + lidar_height / 2.0}" rpy="0.0 0.0 0.0"/>
-  </joint>
+   Red LiDAR Mounted on Top of Chassis -->
+  <!-- Disabled duplicate lidar_joint/lidar_link (in sensors.xacro) -->
 
-  <link name="lidar_link">
-    <visual>
-      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
-      <geometry>
-        <cylinder radius="${lidar_radius}" length="${lidar_height}"/>
-      </geometry>
-      <material name="sensor_red"/>
-    </visual>
-    <collision>
-      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
-      <geometry>
-        <cylinder radius="${lidar_radius}" length="${lidar_height}"/>
-      </geometry>
-    </collision>
-    <xacro:cylinder_inertial mass="${lidar_mass}" r="${lidar_radius}" h="${lidar_height}">
-      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
-    </xacro:cylinder_inertial>
-  </link>
-
-  <!-- Black Camera Mounted at the Front of Chassis -->
-  <joint name="camera_joint" type="fixed">
-    <parent link="chassis_link"/>
-    <child link="camera_link"/>
-    <origin xyz="${chassis_length / 2.0 + camera_size / 2.0} 0.0 0.015" rpy="0.0 0.0 0.0"/>
-  </joint>
-
-  <link name="camera_link">
-    <visual>
-      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
-      <geometry>
-        <box size="${camera_size} ${camera_size * 1.5} ${camera_size}"/>
-      </geometry>
-      <material name="sensor_black"/>
-    </visual>
-    <collision>
-      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
-      <geometry>
-        <box size="${camera_size} ${camera_size * 1.5} ${camera_size}"/>
-      </geometry>
-    </collision>
-    <xacro:box_inertial mass="${camera_mass}" x="${camera_size}" y="${camera_size * 1.5}" z="${camera_size}">
-      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
-    </xacro:box_inertial>
-  </link>
+  <!-- Disabled duplicate camera_joint/camera_link (in sensors.xacro) -->
 
   <!-- Slim Rectangular Dark-Grey Adapter Block Between Chassis and Gripper -->
   <joint name="adapter_joint" type="fixed">
@@ -289,4 +246,8 @@
       <state_interface name="velocity"/>
     </joint>
   </ros2_control>
+<!-- Front pusher cradle and sensors (Step 2) -->
+  <xacro:pusher parent="base_link" mount_x="0.12" base_z_above_ground="0.0"/>
+  <xacro:sensors parent="base_link" base_z_above_ground="0.0"/>
+
 </robot>
