@@ -1,0 +1,113 @@
+<?xml version="1.0"?>
+<!--
+  pusher.xacro
+  Low, wide front pusher cradle for the PDE4430 assessment_bay task.
+  - back plate + two outward-angled guide wings (shallow V)
+  - contact band 0.04 m .. 0.16 m above the floor (below the 0.20 m CoM of the cylinder)
+  - every link has visual, collision and a non-zero inertial
+  Usage in my_bot.urdf.xacro:
+      <xacro:pusher parent="base_link" mount_x="0.15" base_z_above_ground="0.0"/>
+-->
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
+
+  <!-- Small local helper: inertia of a solid box (does not depend on inertial_macros.xacro) -->
+  <xacro:macro name="pusher_box_inertia" params="m dx dy dz ox:=0 oy:=0 oz:=0">
+    <inertial>
+      <origin xyz="${ox} ${oy} ${oz}" rpy="0 0 0"/>
+      <mass value="${m}"/>
+      <inertia ixx="${m/12.0*(dy*dy+dz*dz)}" ixy="0" ixz="0"
+               iyy="${m/12.0*(dx*dx+dz*dz)}" iyz="0"
+               izz="${m/12.0*(dx*dx+dy*dy)}"/>
+    </inertial>
+  </xacro:macro>
+
+  <!--
+    parent                : link to attach to (your main body link)
+    mount_x               : x position (m) of the FRONT FACE of your chassis in the parent frame
+    base_z_above_ground   : height (m) of the parent link origin above the floor
+    plate_w / plate_t / h : plate width, thickness, height
+    wing_len / wing_angle : wing length and outward angle (rad)
+    contact_z             : height above floor of the centre of the pusher band
+  -->
+  <xacro:macro name="pusher"
+               params="parent:=base_link mount_x:=0.15 base_z_above_ground:=0.0
+                       plate_w:=0.36 plate_t:=0.02 h:=0.12
+                       wing_len:=0.10 wing_angle:=0.436
+                       contact_z:=0.10">
+
+    <!-- ===== Back plate ===== -->
+    <link name="pusher_link">
+      <visual>
+        <origin xyz="0 0 0" rpy="0 0 0"/>
+        <geometry><box size="${plate_t} ${plate_w} ${h}"/></geometry>
+        <material name="pusher_orange"><color rgba="1.0 0.5 0.0 1.0"/></material>
+      </visual>
+      <collision>
+        <origin xyz="0 0 0" rpy="0 0 0"/>
+        <geometry><box size="${plate_t} ${plate_w} ${h}"/></geometry>
+      </collision>
+      <xacro:pusher_box_inertia m="0.30" dx="${plate_t}" dy="${plate_w}" dz="${h}"/>
+    </link>
+
+    <joint name="pusher_joint" type="fixed">
+      <parent link="${parent}"/>
+      <child link="pusher_link"/>
+      <origin xyz="${mount_x + plate_t/2.0} 0 ${contact_z - base_z_above_ground}" rpy="0 0 0"/>
+    </joint>
+
+    <!-- ===== Left wing (+y), angled outward ===== -->
+    <link name="pusher_wing_left">
+      <visual>
+        <origin xyz="${wing_len/2.0} 0 0" rpy="0 0 0"/>
+        <geometry><box size="${wing_len} ${plate_t} ${h}"/></geometry>
+        <material name="pusher_orange"/>
+      </visual>
+      <collision>
+        <origin xyz="${wing_len/2.0} 0 0" rpy="0 0 0"/>
+        <geometry><box size="${wing_len} ${plate_t} ${h}"/></geometry>
+      </collision>
+      <xacro:pusher_box_inertia m="0.10" dx="${wing_len}" dy="${plate_t}" dz="${h}"
+                                ox="${wing_len/2.0}"/>
+    </link>
+
+    <joint name="pusher_wing_left_joint" type="fixed">
+      <parent link="pusher_link"/>
+      <child link="pusher_wing_left"/>
+      <origin xyz="${plate_t/2.0} ${plate_w/2.0} 0" rpy="0 0 ${wing_angle}"/>
+    </joint>
+
+    <!-- ===== Right wing (-y), angled outward ===== -->
+    <link name="pusher_wing_right">
+      <visual>
+        <origin xyz="${wing_len/2.0} 0 0" rpy="0 0 0"/>
+        <geometry><box size="${wing_len} ${plate_t} ${h}"/></geometry>
+        <material name="pusher_orange"/>
+      </visual>
+      <collision>
+        <origin xyz="${wing_len/2.0} 0 0" rpy="0 0 0"/>
+        <geometry><box size="${wing_len} ${plate_t} ${h}"/></geometry>
+      </collision>
+      <xacro:pusher_box_inertia m="0.10" dx="${wing_len}" dy="${plate_t}" dz="${h}"
+                                ox="${wing_len/2.0}"/>
+    </link>
+
+    <joint name="pusher_wing_right_joint" type="fixed">
+      <parent link="pusher_link"/>
+      <child link="pusher_wing_right"/>
+      <origin xyz="${plate_t/2.0} ${-plate_w/2.0} 0" rpy="0 0 ${-wing_angle}"/>
+    </joint>
+
+    <!-- Moderate friction so round objects slide toward the centre instead of sticking -->
+    <gazebo reference="pusher_link">
+      <mu1>0.3</mu1><mu2>0.3</mu2>
+    </gazebo>
+    <gazebo reference="pusher_wing_left">
+      <mu1>0.3</mu1><mu2>0.3</mu2>
+    </gazebo>
+    <gazebo reference="pusher_wing_right">
+      <mu1>0.3</mu1><mu2>0.3</mu2>
+    </gazebo>
+
+  </xacro:macro>
+
+</robot>
