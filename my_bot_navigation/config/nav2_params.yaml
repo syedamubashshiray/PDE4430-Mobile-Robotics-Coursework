@@ -15,7 +15,7 @@ amcl:
     update_min_a: 0.1
     laser_max_range: 8.0
     set_initial_pose: true
-    initial_pose: {x: 0.0, y: 0.0, z: 0.0, yaw: 0.0}
+    initial_pose: {x: 1.729, y: 4.535, z: 0.0, yaw: 1.5708}
 
 map_server:
   ros__parameters:
@@ -237,7 +237,7 @@ lifecycle_manager_navigation:
     use_sim_time: true
     autostart: true
     bond_timeout: 20.0
-    node_names: ["controller_server", "planner_server", "behavior_server", "velocity_smoother", "collision_monitor", "bt_navigator"]
+    node_names: ["map_server", "amcl", "controller_server", "planner_server", "behavior_server", "velocity_smoother", "collision_monitor", "bt_navigator"]
 
 smoother_server:
   ros__parameters:

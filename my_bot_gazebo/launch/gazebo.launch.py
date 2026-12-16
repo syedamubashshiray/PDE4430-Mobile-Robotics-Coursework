@@ -51,7 +51,7 @@ def generate_launch_description():
             '-topic', 'robot_description',
             '-name', 'my_bot',
             '-x', '0.0',
-            '-y', '-2.6',
+            '-y', '0.0',
             '-z', '0.05',
             '-Y', '1.5708'
         ],
