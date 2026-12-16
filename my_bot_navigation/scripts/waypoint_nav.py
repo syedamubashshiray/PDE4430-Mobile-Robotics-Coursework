@@ -14,8 +14,8 @@ def main():
     goal = PoseStamped()
     goal.header.frame_id = 'map'
     goal.header.stamp = navigator.get_clock().now().to_msg()
-    goal.pose.position.x = -2.0
-    goal.pose.position.y = 0.0
+    goal.pose.position.x = 0.0
+    goal.pose.position.y = -1.6
     goal.pose.position.z = 0.0
 
     q = tf_transformations.quaternion_from_euler(0, 0, 0.0)
@@ -24,7 +24,7 @@ def main():
     goal.pose.orientation.z = q[2]
     goal.pose.orientation.w = q[3]
 
-    navigator.get_logger().info('Navigating to waypoint: (1.0, 0.0)')
+    navigator.get_logger().info('Navigating to waypoint: (0.0, -1.6)')
     navigator.goToPose(goal)
 
     while not navigator.isTaskComplete():

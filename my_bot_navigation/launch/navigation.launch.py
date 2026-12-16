@@ -79,6 +79,7 @@ def generate_launch_description():
         name='collision_monitor',
         output='screen',
         parameters=[params_file],
+        remappings=[('/cmd_vel', '/diff_drive_controller/cmd_vel')],
     )
 
     smoother_server = Node(

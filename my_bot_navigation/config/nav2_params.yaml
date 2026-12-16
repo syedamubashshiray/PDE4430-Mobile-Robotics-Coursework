@@ -15,7 +15,7 @@ amcl:
     update_min_a: 0.1
     laser_max_range: 8.0
     set_initial_pose: true
-    initial_pose: {x: 1.729, y: 4.535, z: 0.0, yaw: 1.5708}
+    initial_pose: {x: 0.0, y: -2.6, z: 0.0, yaw: 1.5708}
 
 map_server:
   ros__parameters:
@@ -42,6 +42,7 @@ bt_navigator:
 
 behavior_server:
   ros__parameters:
+    enable_stamped_cmd_vel: true
     use_sim_time: true
     local_costmap_topic: local_costmap/costmap_raw
     global_costmap_topic: global_costmap/costmap_raw
@@ -68,6 +69,7 @@ behavior_server:
 
 velocity_smoother:
   ros__parameters:
+    enable_stamped_cmd_vel: true
     use_sim_time: true
     smoothing_frequency: 10.0
     scale_velocities: false
@@ -83,6 +85,7 @@ velocity_smoother:
 
 collision_monitor:
   ros__parameters:
+    enable_stamped_cmd_vel: true
     use_sim_time: true
     base_frame_id: "base_footprint"
     odom_frame_id: "odom"
@@ -113,6 +116,7 @@ collision_monitor:
 
 controller_server:
   ros__parameters:
+    enable_stamped_cmd_vel: true
     use_sim_time: true
     controller_frequency: 10.0
     min_x_velocity_threshold: 0.001
