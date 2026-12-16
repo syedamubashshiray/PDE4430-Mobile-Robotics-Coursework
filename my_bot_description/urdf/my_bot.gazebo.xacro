@@ -115,27 +115,6 @@
         <specular>0.20 0.20 0.20 1.0</specular>
       </material>
     </visual>
-    <sensor name="lidar" type="gpu_lidar">
-      <always_on>true</always_on>
-      <update_rate>10</update_rate>
-      <topic>scan</topic>
-      <gz_frame_id>lidar_link</gz_frame_id>
-      <ray>
-        <scan>
-          <horizontal>
-            <samples>360</samples>
-            <resolution>1.0</resolution>
-            <min_angle>-3.14159265</min_angle>
-            <max_angle>3.14159265</max_angle>
-          </horizontal>
-        </scan>
-        <range>
-          <min>0.12</min>
-          <max>8.0</max>
-          <resolution>0.01</resolution>
-        </range>
-      </ray>
-    </sensor>
   </gazebo>
 
   <gazebo reference="camera_link">
@@ -146,34 +125,13 @@
         <specular>0.15 0.15 0.15 1.0</specular>
       </material>
     </visual>
-    <sensor name="camera" type="camera">
-      <always_on>true</always_on>
-      <update_rate>15</update_rate>
-      <topic>camera/image_raw</topic>
-      <gz_frame_id>camera_link</gz_frame_id>
-      <camera>
-        <horizontal_fov>1.0472</horizontal_fov>
-        <image>
-          <width>640</width>
-          <height>480</height>
-          <format>R8G8B8</format>
-        </image>
-        <clip>
-          <near>0.05</near>
-          <far>10.0</far>
-        </clip>
-      </camera>
-    </sensor>
   </gazebo>
 
   <gazebo>
-
     <plugin filename="gz-sim-joint-state-publisher-system" name="gz::sim::systems::JointStatePublisher">
       <topic>joint_states</topic>
       <joint_name>left_wheel_joint</joint_name>
       <joint_name>right_wheel_joint</joint_name>
-      <joint_name>left_finger_joint</joint_name>
-      <joint_name>right_finger_joint</joint_name>
     </plugin>
 
     <plugin filename="gz_ros2_control-system" name="gz_ros2_control::GazeboSimROS2ControlPlugin">

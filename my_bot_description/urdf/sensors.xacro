@@ -3,7 +3,7 @@
 
   <xacro:macro name="sensors"
                params="parent:=base_link base_z_above_ground:=0.0
-                       lidar_x:=0.05 lidar_z:=0.24
+                       lidar_x:=0.05 lidar_z:=0.18
                        camera_x:=0.12 camera_z:=0.30 camera_pitch:=0.26">
 
     <link name="lidar_link">
@@ -52,7 +52,24 @@
         </lidar>
       </sensor>
     </gazebo>
+<!-- Thin vertical bracket connecting parent link up to camera_link -->
+    <link name="camera_mount_link">
+      <visual>
+        <origin xyz="0 0 ${(camera_z - base_z_above_ground) * 0.5}" rpy="0 0 0"/>
+        <geometry>
+          <cylinder radius="0.006" length="${max(0.01, camera_z - base_z_above_ground)}"/>
+        </geometry>
+        <material name="camera_mount_grey">
+          <color rgba="0.25 0.27 0.30 1.0"/>
+        </material>
+      </visual>
+    </link>
 
+    <joint name="camera_mount_joint" type="fixed">
+      <parent link="${parent}"/>
+      <child link="camera_mount_link"/>
+      <origin xyz="${camera_x} 0 0" rpy="0 0 0"/>
+    </joint>
     <link name="camera_link">
       <visual>
         <geometry><box size="0.03 0.06 0.03"/></geometry>

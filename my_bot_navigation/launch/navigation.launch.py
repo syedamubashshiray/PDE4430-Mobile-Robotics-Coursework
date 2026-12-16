@@ -1,43 +1,31 @@
 from launch import LaunchDescription
-from launch.actions import IncludeLaunchDescription
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import PathJoinSubstitution
+from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.substitutions import FindPackageShare
 
 
 def generate_launch_description():
+    pkg = FindPackageShare('my_bot_navigation')
 
-    nav2_bringup_dir = FindPackageShare('nav2_bringup')
+    map_arg = DeclareLaunchArgument(
+        'map',
+        default_value=PathJoinSubstitution([pkg, 'maps', 'assessment_bay_map.yaml']),
+        description='Full path to the map yaml')
+    sim_time_arg = DeclareLaunchArgument('use_sim_time', default_value='true')
 
-    map_file = PathJoinSubstitution([
-        FindPackageShare('my_bot_navigation'),
-        'maps',
-        'assessment_map.yaml'
-    ])
-
-    params_file = PathJoinSubstitution([
-        FindPackageShare('my_bot_navigation'),
-        'config',
-        'nav2_params.yaml'
-    ])
+    params_file = PathJoinSubstitution([pkg, 'config', 'nav2_params.yaml'])
 
     bringup_launch = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
             PathJoinSubstitution([
-                nav2_bringup_dir,
-                'launch',
-                'bringup_launch.py'
-            ])
-        ),
+                FindPackageShare('nav2_bringup'), 'launch', 'bringup_launch.py'])),
         launch_arguments={
-            'map': map_file,
-            'use_sim_time': 'True',
+            'map': LaunchConfiguration('map'),
+            'use_sim_time': LaunchConfiguration('use_sim_time'),
             'params_file': params_file,
             'autostart': 'True',
-            'use_composition': 'False'
-        }.items()
-    )
+            'use_composition': 'False',
+        }.items())
 
-    return LaunchDescription([
-        bringup_launch
-    ])
+    return LaunchDescription([map_arg, sim_time_arg, bringup_launch])

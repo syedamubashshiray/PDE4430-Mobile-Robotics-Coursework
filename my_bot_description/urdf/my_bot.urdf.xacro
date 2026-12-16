@@ -6,7 +6,7 @@
   <xacro:property name="chassis_width" value="0.30"/>
   <xacro:property name="chassis_height" value="0.10"/>
   <xacro:property name="chassis_mass" value="4.0"/>
-  <xacro:property name="chassis_x" value="-0.08"/>
+  <xacro:property name="chassis_x" value="-0.065"/>
 
   <xacro:property name="wheel_radius" value="0.06"/>
   <xacro:property name="wheel_width" value="0.04"/>
@@ -32,16 +32,15 @@
 
   <!-- Include helper macros, gripper, and Gazebo configuration after properties -->
   <xacro:include filename="$(find my_bot_description)/urdf/inertial_macros.xacro"/>
-  <!-- Step 2: gripper disabled for pusher design
-  <xacro:include filename="$(find my_bot_description)/urdf/gripper.xacro"/>
-  -->
-  <xacro:include filename="$(find my_bot_description)/urdf/my_bot.gazebo.xacro"/>
+  <!-- Gripper enabled -->
+<!--  <xacro:include filename="$(find my_bot_description)/urdf/gripper.xacro"/>
+-->  <xacro:include filename="$(find my_bot_description)/urdf/my_bot.gazebo.xacro"/>
   <xacro:include filename="$(find my_bot_description)/urdf/pusher.xacro"/>
   <xacro:include filename="$(find my_bot_description)/urdf/sensors.xacro"/>
 
   <!-- Colours (matching image blue, dark grey, red, black) -->
   <material name="bot_blue">
-    <color rgba="0.22 0.49 0.82 1.0"/>
+    <color rgba="0.55 0.78 0.96 1.0"/>
   </material>
 
   <material name="dark_grey">
@@ -222,26 +221,6 @@
     <!-- Right drive wheel -->
     <joint name="right_wheel_joint">
       <command_interface name="velocity"/>
-      <state_interface name="position"/>
-      <state_interface name="velocity"/>
-    </joint>
-
-    <!-- Left gripper finger -->
-    <joint name="left_finger_joint">
-      <command_interface name="position">
-        <param name="min">-0.04</param>
-        <param name="max">0.04</param>
-      </command_interface>
-      <state_interface name="position"/>
-      <state_interface name="velocity"/>
-    </joint>
-
-    <!-- Right gripper finger -->
-    <joint name="right_finger_joint">
-      <command_interface name="position">
-        <param name="min">-0.04</param>
-        <param name="max">0.04</param>
-      </command_interface>
       <state_interface name="position"/>
       <state_interface name="velocity"/>
     </joint>

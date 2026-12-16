@@ -87,28 +87,50 @@ def generate_launch_description():
         parameters=[{'use_sim_time': True}],
         output='screen'
     )
-
-    after_spawn = RegisterEventHandler(
-        OnProcessExit(
-            target_action=spawn_robot,
-            on_exit=[spawn_jsb, spawn_diff_drive]
-        )
+    delayed_controllers = TimerAction(
+        period=3.0,
+        actions=[spawn_jsb, spawn_diff_drive]
+    )
+    # Relay /cmd_vel <-> /diff_drive_controller/cmd_vel and /diff_drive_controller/odom <-> /odom
+    relay_cmd_vel = Node(
+        package='topic_tools',
+        executable='relay',
+        arguments=['/cmd_vel', '/diff_drive_controller/cmd_vel'],
+        parameters=[{'use_sim_time': True}],
+        output='screen'
     )
 
-    # Bridge Gazebo simulation clock to ROS 2
-    clock_bridge = Node(
+    relay_odom = Node(
+        package='topic_tools',
+        executable='relay',
+        arguments=['/diff_drive_controller/odom', '/odom'],
+        parameters=[{'use_sim_time': True}],
+        output='screen'
+    )
+
+    # Bridge Gazebo clock and sensor topics to ROS 2
+    bridge_config = PathJoinSubstitution([
+        FindPackageShare('my_bot_gazebo'),
+        'config',
+        'bridge.yaml'
+    ])
+
+    ros_gz_bridge = Node(
         package='ros_gz_bridge',
         executable='parameter_bridge',
-        arguments=[
-            '/clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock'
-        ],
+        parameters=[{
+            'config_file': bridge_config,
+            'use_sim_time': True
+        }],
         output='screen'
     )
 
     return LaunchDescription([
         world,
         robot_state_publisher,
-        clock_bridge,
+        ros_gz_bridge,
+        relay_cmd_vel,
+        relay_odom,
         delayed_spawn,
-        after_spawn
+        delayed_controllers
     ])
