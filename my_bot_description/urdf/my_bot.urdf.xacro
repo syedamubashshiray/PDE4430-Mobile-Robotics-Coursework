@@ -224,9 +224,20 @@
       <state_interface name="position"/>
       <state_interface name="velocity"/>
     </joint>
+    <!-- Motorized front gripper flaps -->
+    <joint name="left_flap_joint">
+      <command_interface name="position"/>
+      <state_interface name="position"/>
+      <state_interface name="velocity"/>
+    </joint>
+    <joint name="right_flap_joint">
+      <command_interface name="position"/>
+      <state_interface name="position"/>
+      <state_interface name="velocity"/>
+    </joint>
   </ros2_control>
 <!-- Front pusher cradle and sensors (Step 2) -->
-  <xacro:pusher parent="base_link" mount_x="0.12" base_z_above_ground="0.0"/>
+  <xacro:pusher parent="base_link" mount_x="0.17" base_z_above_ground="0.0"/>
   <xacro:sensors parent="base_link" base_z_above_ground="0.0"/>
 
 </robot>
