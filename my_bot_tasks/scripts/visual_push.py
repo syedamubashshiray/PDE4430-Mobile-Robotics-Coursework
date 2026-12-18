@@ -40,14 +40,14 @@ TARGETS = {
     },
     "large_sphere": {
         "radius": 0.30, "reach": 0.54, "extra": 0.12, "blind": 0.45, "blind_deg": 40,
-        "close_lead": 0.0, "clear": 0.95, "carry_w": 0.48,
-        "open": [0.80, -0.80], "closed": [0.42, -0.42],
+        "close_lead": 0.0, "clear": 0.95, "carry_w": 0.28,
+        "open": [0.80, -0.80], "closed": [0.48, -0.48],
     },
 }
 DEFAULT_ORDER = ["small_sphere", "cylinder", "large_sphere"]
 SEAT_AT = 1.00
 STAGE = 1.05            # line-up point before the strip (room to square up)
-BEYOND = 0.95           # push clearly past the yellow strip
+BEYOND = 0.35           # place ball cleanly past the yellow strip
 EXIT_PROGRESS = -1.20   # fully clear of the bay
 NEAR_BAY = -1.00        # no spinning beyond this line
 EMPTY_STATES = ("SPIN_180", "APPROACH", "SEARCH", "RETURN_START")
@@ -236,7 +236,8 @@ class VisualPusher(Node):
     def drive(self, v, w):
         cap = self.cfg.get("carry_w")
         if cap and self.carrying():
-            w = clamp(w, cap)
+            limit = max(cap, 0.35) if abs(v) < 0.05 else cap
+            w = clamp(w, limit)
         self.v += clamp(v - self.v, 0.12)
         self.w += clamp(w - self.w, 0.25)
         if v == 0.0:
@@ -629,8 +630,10 @@ class VisualPusher(Node):
                         self.go_start_t0 = self.now()
                         self.go("GO_START")
                 else:
-                    v_scan = 0.22 if (self.target == "large_sphere" and self.ahead() > 0.9) else 0.0
-                    self.drive(v_scan, SCAN_SPEED)
+                    if self.target == "large_sphere":
+                        self.drive(0.38, 0.22)
+                    else:
+                        self.drive(0.0, SCAN_SPEED)
 
         elif self.state == "GO_START":
             gap = math.dist(self.pose[:2], self.home)
@@ -654,8 +657,10 @@ class VisualPusher(Node):
                 self.drive(0.0, 0.0)
                 self.start_push()
             elif not full_turn and t < 40.0:
-                v_scan = 0.22 if (self.target == "large_sphere" and self.ahead() > 0.9) else 0.0
-                self.drive(v_scan, SCAN_SPEED)
+                if self.target == "large_sphere":
+                    self.drive(0.38, 0.22)
+                else:
+                    self.drive(0.0, SCAN_SPEED)
             else:
                 self.get_logger().warn(
                     "No yellow strip after one spin: moving to a new viewpoint")
@@ -677,12 +682,23 @@ class VisualPusher(Node):
             mx, my, nx, ny, progress, side = self.bay_frame()
             goal = (mx - STAGE * nx, my - STAGE * ny)
             gap = math.dist(self.pose[:2], goal)
-            lined_up = abs(side) < 0.30 and -STAGE - 0.25 < progress < final
-            bay_mouth = abs(side) < 0.65 and progress < 0.0
-            if lined_up or (bay_mouth and gap < 0.90):
+            bay_yaw = math.atan2(ny, nx)
+            head_err = wrap(bay_yaw - self.pose[2])
+            if self.target == "large_sphere":
+                lined_up = (abs(side) < 0.22 and -STAGE - 0.25 < progress < final
+                            and abs(head_err) < 0.32)
+                bay_mouth = (abs(side) < 0.22 and -0.90 < progress < 0.0
+                             and abs(head_err) < 0.32)
+            else:
+                lined_up = abs(side) < 0.30 and -STAGE - 0.25 < progress < final
+                bay_mouth = abs(side) < 0.25 and progress < 0.0
+            if lined_up or (bay_mouth and gap < 0.35):
                 self.go("ENTER")
+            elif (self.target == "large_sphere" and gap < 0.50 and abs(side) < 0.35
+                  and progress < 0.0 and abs(head_err) >= 0.32):
+                self.drive(0.0, clamp(1.0 * head_err, 0.35))
             elif self.now() - self.push_t0 > PUSH_LIMIT:
-                if gap < 1.2 and abs(side) < 0.6:
+                if gap < 1.2 and abs(side) < 0.35 and abs(head_err) < 0.45:
                     self.get_logger().warn(
                         f"PUSH timeout near bay: gap={gap:.2f} side={side:.2f} -> ENTER")
                     self.go("ENTER")
@@ -748,7 +764,7 @@ class VisualPusher(Node):
             mx, my, nx, ny, progress, side = self.bay_frame()
             blocked = self.center_ahead() < 0.40
             inside = progress >= final or (blocked and progress >= final - 0.10)
-            centred = abs(side) < 0.28 or self.retries >= 2
+            centred = abs(side) < 0.28
             if inside and centred:
                 self.get_logger().info(
                     f"ENTER complete: progress={progress:.2f} side={side:.2f}")
@@ -760,8 +776,12 @@ class VisualPusher(Node):
                 self.get_logger().warn(
                     f"ENTER retry {self.retries}: progress={progress:.2f} side={side:.2f} "
                     f"center_ahead={self.center_ahead():.2f}")
-                if progress >= final - 0.05 and abs(side) < 0.45:
+                if progress >= final - 0.05 and abs(side) < 0.40:
                     self.go("RELEASE")
+                elif self.retries >= 4:
+                    self.get_logger().warn("ENTER max retries reached -> REVERSE")
+                    self.go_start_t0 = self.now()
+                    self.go("REVERSE")
                 else:
                     self.push_t0 = self.now()
                     if blocked:
@@ -770,7 +790,23 @@ class VisualPusher(Node):
                         self.go("PUSH")
             else:
                 aim = min(final + 0.3, progress + 0.6)
-                self.steer_to(mx + aim * nx, my + aim * ny, ENTER_SPEED)
+                if self.target == "large_sphere":
+                    if abs(side) > 0.50:
+                        self.get_logger().warn(
+                            f"ENTER drifted off-center (side={side:.2f}) -> PUSH")
+                        self.drive(0.0, 0.0)
+                        self.push_t0 = self.now()
+                        self.go("PUSH")
+                        return
+                    tx, ty = mx + aim * nx, my + aim * ny
+                    rx, ry, ryaw = self.pose
+                    e = wrap(math.atan2(ty - ry, tx - rx) - ryaw)
+                    if abs(e) > 0.25:
+                        self.drive(0.0, clamp(1.0 * e, 0.35))
+                    else:
+                        self.steer_to(tx, ty, 0.30)
+                else:
+                    self.steer_to(mx + aim * nx, my + aim * ny, ENTER_SPEED)
 
         elif self.state == "RELEASE":
             self.drive(0.0, 0.0)
