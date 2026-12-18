@@ -39,9 +39,9 @@ TARGETS = {
         "open": [0.55, -0.55], "closed": [-0.17, 0.17],
     },
     "large_sphere": {
-        "radius": 0.30, "reach": 0.54, "extra": 0.12, "blind": 0.75, "blind_deg": 60,
+        "radius": 0.30, "reach": 0.54, "extra": 0.12, "blind": 0.45, "blind_deg": 40,
         "close_lead": 0.0, "clear": 0.95, "carry_w": 0.48,
-        "open": [0.80, -0.80], "closed": [0.38, -0.38],
+        "open": [0.80, -0.80], "closed": [0.42, -0.42],
     },
 }
 DEFAULT_ORDER = ["small_sphere", "cylinder", "large_sphere"]
@@ -118,6 +118,7 @@ class VisualPusher(Node):
         self.avoid_world_yaw = None   # world-frame memory to prevent oscillation around pillars
         self.lost = 0
         self.dist = math.inf
+        self.target_world = None
         self.seat_length = 0.0
         self.closing = False
         self.mark = (0.0, 0.0)
@@ -341,7 +342,8 @@ class VisualPusher(Node):
         self.back_off(forced)
 
     def back_off(self, forced):
-        self.phase, self.forced = "back", forced
+        self.phase = "turn" if (self.carrying() and self.target == "large_sphere") else "back"
+        self.forced = forced
         self.mark_back, self.phase_t0 = self.pose[:2], self.now()
         self.turn_extra = None
         self.track.clear()
@@ -485,7 +487,9 @@ class VisualPusher(Node):
             self.get_logger().warn(f"STUCK in {self.state}: backing off")
             self.track.clear()
             if self.state == "DETOUR":
-                if self.phase == "back":
+                if self.carrying():
+                    self.leave_detour(obj)
+                elif self.phase == "back":
                     self.phase = "turn"
                 else:
                     self.back_off(True)
@@ -504,7 +508,7 @@ class VisualPusher(Node):
             if obj:
                 self.err, self.dist = obj["cx_norm"], obj.get("dist", math.inf)
                 self.go("APPROACH")
-            elif self.spun < math.pi:
+            elif self.spun < math.radians(120):  # less than 180 deg initial spin
                 self.drive(0.0, SCAN_SPEED)
             else:
                 self.drive(0.0, 0.0)
@@ -534,40 +538,58 @@ class VisualPusher(Node):
                 self.drive(0.0, 0.85 * self.open_side())
 
         elif self.state == "APPROACH":
-            if not obj:
+            if obj:
+                self.lost = 0
+                self.err += 0.4 * (obj["cx_norm"] - self.err)
+                self.dist = obj.get("dist", self.dist)
+                # Save world-frame position so we keep driving around pillars even if occluded
+                if self.dist < 8.0:
+                    bearing = -0.6 * obj["cx_norm"]
+                    x, y, yaw = self.pose
+                    self.target_world = (
+                        x + self.dist * math.cos(yaw + bearing),
+                        y + self.dist * math.sin(yaw + bearing),
+                    )
+            else:
                 self.lost += 1
+                # If we have a locked world position and are wrapping a pillar, keep going
+                if self.target_world is not None and self.lost <= 35:
+                    if not self.steer_avoid(*self.target_world, 0.50):
+                        self.drive(0.0, 0.0)
+                        self.detour("APPROACH", forced=True)
+                    return
                 if self.lost > 5:
                     self.drive(0.0, 0.0)
+                    self.target_world = None
                     self.go("SEARCH")
                 else:
                     self.drive(self.v * 0.5, 0.0)
                 return
-            self.lost = 0
-            self.err += 0.4 * (obj["cx_norm"] - self.err)
-            self.dist = obj.get("dist", self.dist)
+
             err = 0.0 if abs(self.err) < 0.05 else self.err
             turn = clamp(-0.7 * err, 0.40)
-            ahead = self.ahead()
-            target_centered = (self.dist <= SEAT_AT and abs(self.err) < 0.09)
-            if self.pinned() and not target_centered and not self.inside_bay():
-                self.drive(0.0, 0.0)
-                self.detour("APPROACH")
-                self.get_logger().warn(
-                    f"APPROACH -> DETOUR ahead={ahead:.2f} dist={self.dist:.2f} "
-                    f"err={self.err:.2f} turn={self.turn:+.0f}",
-                    throttle_duration_sec=1.0)
-                return
-            if self.dist <= SEAT_AT:
-                if abs(self.err) < 0.09:
+            seat_dist = 1.15 if self.target == "large_sphere" else SEAT_AT
+            seat_err = 0.18 if self.target == "large_sphere" else 0.09
+            if self.dist <= seat_dist:
+                if abs(self.err) < seat_err:
                     self.seat_length = max(0.20, self.dist - cfg["reach"] + cfg["extra"])
                     self.search_t0 = None
                     self.closing = False
+                    self.target_world = None
                     self.go("SEAT")
                 else:
-                    self.drive(-0.10, turn)
+                    self.avoid_world_yaw = None
+                    self.drive(0.0, turn)
+            elif self.dist > 1.30 and self.target_world is not None:
+                # Far from the sphere: use steer_avoid() to wrap smoothly around pillars
+                if not self.steer_avoid(*self.target_world, 0.55):
+                    self.drive(0.0, 0.0)
+                    self.detour("APPROACH", forced=True)
             else:
-                speed = min(0.60, 0.22 + 0.35 * (self.dist - SEAT_AT))
-                self.drive(speed * max(0.2, 1 - 2 * abs(err)), turn)
+                # Close to the sphere: steer straight in (no steer_avoid curving around it)
+                self.avoid_world_yaw = None
+                speed = min(0.50, 0.22 + 0.30 * max(0.0, self.dist - seat_dist))
+                self.drive(speed * max(0.25, 1.0 - 2.0 * abs(err)), turn)
 
         elif self.state == "SEAT":
             if self.seat_length - self.travelled() > 0.0 and t < 10.0:
@@ -586,10 +608,10 @@ class VisualPusher(Node):
             if self.ahead() < clear and t < 8.0:
                 self.drive(0.0, 0.40 * self.turn)
             else:
-                self.go("SCAN_AFTER_GRAB")
+                self.bay_mid = None; self.bay_span = 0.0; self.go("SCAN_AFTER_GRAB")
 
         elif self.state == "SCAN_AFTER_GRAB":
-            if self.bay_mid is not None and self.bay_span >= 0.35:
+            if t > 1.5 and self.bay_mid is not None and self.bay_span >= 0.45:
                 self.drive(0.0, 0.0)
                 self.get_logger().info(
                     f"Bay seen (span={self.bay_span:.2f}): going to PUSH (will upgrade)")
@@ -656,8 +678,8 @@ class VisualPusher(Node):
             goal = (mx - STAGE * nx, my - STAGE * ny)
             gap = math.dist(self.pose[:2], goal)
             lined_up = abs(side) < 0.30 and -STAGE - 0.25 < progress < final
-            bay_mouth = abs(side) < 0.35 and progress < 0.0
-            if lined_up or (bay_mouth and gap < 0.25):
+            bay_mouth = abs(side) < 0.65 and progress < 0.0
+            if lined_up or (bay_mouth and gap < 0.90):
                 self.go("ENTER")
             elif self.now() - self.push_t0 > PUSH_LIMIT:
                 if gap < 1.2 and abs(side) < 0.6:
@@ -680,7 +702,7 @@ class VisualPusher(Node):
                 self.go_start_t0 = self.now()
                 self.go("REVERSE")
                 return
-            if self.now() - self.detour_t0 > 12.0:
+            if self.now() - self.detour_t0 > 6.0:
                 self.leave_detour(obj)
                 return
             ahead = self.ahead()
@@ -698,7 +720,7 @@ class VisualPusher(Node):
             elif self.phase == "turn":
                 yaw = self.pose[2]
                 if self.turn_extra is None:
-                    if ahead >= 0.75:
+                    if ahead >= 0.55:
                         self.turn_extra, self.spin_last = 0.0, yaw
                 else:
                     self.turn_extra += abs(wrap(yaw - self.spin_last))
@@ -710,7 +732,8 @@ class VisualPusher(Node):
                     self.phase, self.mark_back = "drive", self.pose[:2]
                     self.track.clear()
                 else:
-                    self.drive(0.0, 0.60 * self.turn)
+                    v_turn = 0.15 if (self.carrying() and self.target == "large_sphere") else 0.0
+                    self.drive(v_turn, 0.60 * self.turn)
             else:
                 if ahead < PINNED or (empty and self.snag()):
                     self.drive(0.0, 0.0)
