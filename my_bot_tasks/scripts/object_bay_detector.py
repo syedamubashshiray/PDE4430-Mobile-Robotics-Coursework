@@ -151,6 +151,26 @@ class ObjectBayDetector(Node):
                 record("bay_wall", *cv2.boundingRect(max(walls, key=cv2.contourArea)),
                        (255, 0, 255))
 
+        # Pale blue rectangle start_pad (low-mid saturation excludes deep blue large_sphere)
+        pad_mask = mask_of((90, 20, 110), (125, 110, 255))
+        pad_kernel = np.ones((5, 5), np.uint8)
+        pad_mask = cv2.morphologyEx(pad_mask, cv2.MORPH_OPEN, pad_kernel)
+        pad_mask = cv2.morphologyEx(pad_mask, cv2.MORPH_CLOSE, pad_kernel)
+        pad_cnts, _ = cv2.findContours(pad_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        best_pad, best_pad_area = None, 0
+        for cnt in pad_cnts:
+            area = cv2.contourArea(cnt)
+            if area < 800:
+                continue
+            bx, by, bw, bh = cv2.boundingRect(cnt)
+            rect_ratio = area / float(max(bw * bh, 1))
+            approx = cv2.approxPolyDP(cnt, 0.04 * cv2.arcLength(cnt, True), True)
+            if len(approx) == 4 and rect_ratio > 0.70 and area > best_pad_area:
+                best_pad_area = area
+                best_pad = (bx, by, bw, bh)
+        if best_pad is not None:
+            record("start_pad", *best_pad, (255, 200, 100))
+
         stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
         self.det_pub.publish(String(data=json.dumps(
             {"stamp": stamp, "objects": objects, "bay": bay})))

@@ -179,7 +179,8 @@ class VisualPusher(Node):
         self.objects = data.get("objects", {})
         bay = data.get("bay")
         self.live_span = float(bay.get("span", 0.0)) if bay else 0.0
-        if self.live_span < 0.08 or not self.history:
+        min_span = 0.03 if self.target == "cylinder" else 0.08
+        if self.live_span < min_span or not self.history:
             return
         # Only detect/lock the bay strip AFTER grabbing the object
         if not self.carrying() or self.state in ("ENTER", "RELEASE", "REVERSE", "DONE"):
@@ -188,21 +189,30 @@ class VisualPusher(Node):
         if self.bay_mid is not None and self.bay_span >= GOOD_SPAN:
             return
         good = self.live_span >= GOOD_SPAN
-        if self.bay_mid is not None and not good and self.live_span < self.bay_span - 0.05:
+        keep_span = self.bay_span if self.target == "cylinder" else self.bay_span - 0.05
+        if self.bay_mid is not None and not good and self.live_span < keep_span:
             return
         x, y, yaw = min(self.history, key=lambda s: abs(s[0] - data["stamp"]))[1]
         c, s = math.cos(yaw), math.sin(yaw)
         fx, fy = bay["mid"]
         mid = (x + c * fx - s * fy, y + s * fx + c * fy)
-        if good:
+        use_fit = good or (self.target == "cylinder" and self.live_span >= 0.45)
+        if use_fit:
             nx, ny = bay["normal"]
             normal = (c * nx - s * ny, s * nx + c * ny)
         else:
             d = math.dist((x, y), mid) or 1.0
             normal = ((mid[0] - x) / d, (mid[1] - y) / d)
+        if self.target == "cylinder":
+            hx, hy = mid[0] - self.home[0], mid[1] - self.home[1]
+            hd = math.hypot(hx, hy) or 1.0
+            if (normal[0] * hx + normal[1] * hy) / hd < -0.5:
+                normal = (-normal[0], -normal[1])
+                self.get_logger().warn(
+                    f"Flipped inverted bay normal -> {fmt(normal)} (robot={fmt((x, y))})")
         self.bay_mid, self.bay_normal, self.bay_span = mid, normal, self.live_span
         self.get_logger().info(
-            f"Bay lock span={self.live_span:.2f} mid={fmt(mid)} normal={fmt(normal)}"
+            f"Bay lock span={self.live_span:.2f} mid={fmt(mid)} normal={fmt(normal)} robot={fmt((x, y))}"
             f"{' (PERMANENT)' if good else ' (sliver, may be upgraded)'}",
             throttle_duration_sec=2.0)
 
@@ -258,6 +268,10 @@ class VisualPusher(Node):
 
     def obstacles(self):
         if self.carrying() or self.state == "SEAT":
+            if self.target == "cylinder":
+                return [p for p in self.points
+                        if not ((p[2] < self.cfg["blind"] and abs(p[3]) <= self.cfg["blind_deg"])
+                                or (0.0 < p[0] < 0.52 and abs(p[1]) < 0.22))]
             return [p for p in self.points
                     if not (p[2] < self.cfg["blind"] and abs(p[3]) <= self.cfg["blind_deg"])]
         obj = self.objects.get(self.target)
@@ -270,6 +284,10 @@ class VisualPusher(Node):
         return [p for p in self.points if math.hypot(p[0] - tx, p[1] - ty) > limit]
 
     def ahead(self):
+        if self.target == "cylinder" and (self.carrying() or self.state == "SEAT"):
+            return min((x for x, y, _, d in self.obstacles()
+                        if x > 0 and abs(y) < 0.26 and abs(d) <= 55),
+                       default=math.inf)
         half = 0.33 if self.carrying() or self.state == "SEAT" else 0.45
         return min((x for x, y, _, _ in self.obstacles() if x > 0 and abs(y) < half),
                    default=math.inf)
@@ -418,7 +436,8 @@ class VisualPusher(Node):
                 continue
             goal_cost = abs(wrap(ang - goal_rel))
             clr_cost = 3.0 * (1.5 - min(clr, 1.5))
-            mem_cost = 0.55 * abs(wrap(ang - prev_rel)) if prev_rel is not None else 0.0
+            mem_w = 2.2 if self.target == "cylinder" else 0.55
+            mem_cost = mem_w * abs(wrap(ang - prev_rel)) if prev_rel is not None else 0.0
             cost = goal_cost + clr_cost + mem_cost
             if cost < best_cost:
                 best_cost = cost
@@ -472,7 +491,7 @@ class VisualPusher(Node):
         t = self.now() - self.since
         cfg = self.cfg
         obj = self.objects.get(self.target)
-        final = BEYOND + cfg["radius"] - cfg["reach"]
+        final = (BEYOND + 0.40 if self.target == "cylinder" else BEYOND) + cfg["radius"] - cfg["reach"]
         clear = cfg["clear"]
         self.diagnostics(final)
 
@@ -539,6 +558,51 @@ class VisualPusher(Node):
                 self.drive(0.0, 0.85 * self.open_side())
 
         elif self.state == "APPROACH":
+            # cylinder-only locked target_world approach (spheres untouched)
+            if self.target == "cylinder":
+                if obj is not None:
+                    self.lost = 0
+                    self.err = float(obj["cx_norm"])
+                    self.dist = float(obj.get("dist") or self.dist)
+                    raw_err = -0.6 * self.err
+                    self.heading_err = raw_err
+                    if self.dist < 8.0 and (self.target_world is None or self.ahead() > 0.90 or self.dist < 1.30):
+                        x, y, yaw = self.pose
+                        self.target_world = (
+                            x + self.dist * math.cos(yaw + raw_err),
+                            y + self.dist * math.sin(yaw + raw_err),
+                        )
+                else:
+                    self.lost += 1
+                    if self.target_world is not None:
+                        gap = math.dist(self.pose[:2], self.target_world)
+                        if gap > 0.45:
+                            if not self.steer_avoid(*self.target_world, 0.42):
+                                self.drive(0.0, 0.0)
+                                self.detour("APPROACH", forced=True)
+                            return
+                    self.target_world = None
+                    self.drive(0.0, 0.0)
+                    self.go("SEARCH")
+                    return
+                raw_err = -0.6 * self.err
+                if self.dist <= SEAT_AT:
+                    if abs(raw_err) < 0.10:
+                        self.seat_length = max(0.20, self.dist - cfg["reach"] + cfg["extra"])
+                        self.closing = False
+                        self.target_world = None
+                        self.go("SEAT")
+                    else:
+                        self.avoid_world_yaw = None
+                        self.drive(0.0, clamp(1.1 * raw_err, 0.45))
+                elif self.dist > 1.30 and self.target_world is not None:
+                    if not self.steer_avoid(*self.target_world, 0.45):
+                        self.drive(0.0, 0.0)
+                        self.detour("APPROACH", forced=True)
+                else:
+                    self.avoid_world_yaw = None
+                    self.drive(0.20, clamp(1.35 * raw_err, 0.50))
+                return
             if obj:
                 self.lost = 0
                 self.err += 0.4 * (obj["cx_norm"] - self.err)
@@ -612,7 +676,10 @@ class VisualPusher(Node):
                 self.bay_mid = None; self.bay_span = 0.0; self.go("SCAN_AFTER_GRAB")
 
         elif self.state == "SCAN_AFTER_GRAB":
-            if t > 1.5 and self.bay_mid is not None and self.bay_span >= 0.45:
+            if self.bay_mid is not None and (
+                (t > 1.5 and self.bay_span >= 0.45)
+                or (self.target == "cylinder" and t > 0.3)
+            ):
                 self.drive(0.0, 0.0)
                 self.get_logger().info(
                     f"Bay seen (span={self.bay_span:.2f}): going to PUSH (will upgrade)")
@@ -637,7 +704,10 @@ class VisualPusher(Node):
 
         elif self.state == "GO_START":
             gap = math.dist(self.pose[:2], self.home)
-            if self.bay_mid is not None and self.bay_span >= GOOD_SPAN:
+            if self.bay_mid is not None and (
+                self.bay_span >= GOOD_SPAN
+                or self.target == "cylinder"
+            ):
                 self.drive(0.0, 0.0)
                 self.start_push()
             elif gap <= self.start_radius or self.now() - self.go_start_t0 >= 35.0:
@@ -647,13 +717,21 @@ class VisualPusher(Node):
                     self.start_push()
                 else:
                     self.go("FIND_BAY")
-            elif self.ahead() < HARD_STOP or not self.steer_avoid(*self.home, 0.50):
+            elif (self.center_ahead() < HARD_STOP if self.target == "cylinder"
+                  else self.ahead() < HARD_STOP) or not self.steer_avoid(*self.home, 0.50):
+                if self.target == "cylinder":
+                    near = min((p for p in self.obstacles() if p[0] > 0 and abs(p[1]) < 0.33),
+                               key=lambda p: p[0], default=None)
+                    self.get_logger().warn(
+                        f"GO_START detour near={near} center={self.center_ahead():.2f} ahead={self.ahead():.2f}",
+                        throttle_duration_sec=1.0)
                 self.detour("GO_START", forced=True)
 
         elif self.state == "FIND_BAY":
             self.count_spin()
             full_turn = self.spun >= ONE_SPIN
-            if self.bay_span >= 0.35 or (full_turn and self.bay_mid is not None):
+            if (self.bay_span >= 0.35 or (full_turn and self.bay_mid is not None)
+                    or (self.target == "cylinder" and self.bay_mid is not None)):
                 self.drive(0.0, 0.0)
                 self.start_push()
             elif not full_turn and t < 40.0:
@@ -680,6 +758,31 @@ class VisualPusher(Node):
 
         elif self.state == "PUSH":
             mx, my, nx, ny, progress, side = self.bay_frame()
+            if self.target == "cylinder" and self.bay_span < 0.45:
+                strip = self.objects.get("bay_strip")
+                gap_mid = math.dist(self.pose[:2], (mx, my))
+                if self.now() - self.push_t0 > PUSH_LIMIT:
+                    self.get_logger().warn(
+                        f"PUSH sliver timeout (span={self.bay_span:.2f}) -> DETOUR")
+                    self.push_t0 = self.now()
+                    self.detour("PUSH", forced=True)
+                elif self.center_ahead() < 0.50:
+                    if not self.steer_avoid(mx, my, 0.40):
+                        self.detour("PUSH", forced=True)
+                elif strip is not None:
+                    raw_err = -0.6 * float(strip["cx_norm"])
+                    self.heading_err = raw_err
+                    if abs(raw_err) > 0.22:
+                        self.drive(0.0, clamp(1.1 * raw_err, 0.45))
+                    else:
+                        spd = 0.30 if gap_mid > 1.20 else 0.20
+                        self.drive(spd, clamp(1.1 * raw_err, 0.40))
+                elif gap_mid > 0.90:
+                    if not self.steer_avoid(mx, my, 0.42):
+                        self.detour("PUSH", forced=True)
+                else:
+                    self.drive(0.0, 0.45 * self.open_side())
+                return
             goal = (mx - STAGE * nx, my - STAGE * ny)
             gap = math.dist(self.pose[:2], goal)
             bay_yaw = math.atan2(ny, nx)
