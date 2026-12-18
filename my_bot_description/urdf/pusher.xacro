@@ -68,14 +68,14 @@
       </xacro:box_inertial>
     </link>
 
-    <!-- Motorized LEFT L-flap (negative angle closes inward; widened to +0.90 to clear large_sphere) -->
+    <!-- Motorized LEFT L-flap (negative angle closes inward; widened to +1.05 for large_sphere) -->
     <joint name="left_flap_joint" type="revolute">
       <parent link="pusher_left_wall_link"/>
       <child link="left_flap_link"/>
       <origin xyz="0.06 0.0 0.0" rpy="0 0 0"/>
       <axis xyz="0 0 1"/>
-      <limit lower="-1.15" upper="0.90" effort="30.0" velocity="2.0"/>
-      <dynamics damping="0.5" friction="0.2"/>
+      <limit lower="-1.15" upper="1.05" effort="60.0" velocity="2.5"/>
+      <dynamics damping="0.1" friction="0.1"/>
     </joint>
 
     <link name="left_flap_link">
@@ -104,14 +104,14 @@
       </xacro:box_inertial>
     </link>
 
-    <!-- Motorized RIGHT L-flap (positive angle closes inward; widened to -0.90 to clear large_sphere) -->
+    <!-- Motorized RIGHT L-flap (positive angle closes inward; widened to -1.05 for large_sphere) -->
     <joint name="right_flap_joint" type="revolute">
       <parent link="pusher_right_wall_link"/>
       <child link="right_flap_link"/>
       <origin xyz="0.06 0.0 0.0" rpy="0 0 0"/>
       <axis xyz="0 0 1"/>
-      <limit lower="-0.90" upper="1.15" effort="30.0" velocity="2.0"/>
-      <dynamics damping="0.5" friction="0.2"/>
+      <limit lower="-1.05" upper="1.15" effort="60.0" velocity="2.5"/>
+      <dynamics damping="0.1" friction="0.1"/>
     </joint>
 
     <link name="right_flap_link">
@@ -140,12 +140,12 @@
       </xacro:box_inertial>
     </link>
 
-    <!-- High friction on inner cradle and flaps -->
-    <gazebo reference="pusher_back_link"><mu1>1.8</mu1><mu2>1.8</mu2></gazebo>
-    <gazebo reference="pusher_left_wall_link"><mu1>1.8</mu1><mu2>1.8</mu2></gazebo>
-    <gazebo reference="pusher_right_wall_link"><mu1>1.8</mu1><mu2>1.8</mu2></gazebo>
-    <gazebo reference="left_flap_link"><mu1>2.0</mu1><mu2>2.0</mu2></gazebo>
-    <gazebo reference="right_flap_link"><mu1>2.0</mu1><mu2>2.0</mu2></gazebo>
+    <!-- Low friction on inner cradle and flaps so large_sphere rolls freely instead of binding wheels -->
+    <gazebo reference="pusher_back_link"><mu1>0.15</mu1><mu2>0.15</mu2></gazebo>
+    <gazebo reference="pusher_left_wall_link"><mu1>0.15</mu1><mu2>0.15</mu2></gazebo>
+    <gazebo reference="pusher_right_wall_link"><mu1>0.15</mu1><mu2>0.15</mu2></gazebo>
+    <gazebo reference="left_flap_link"><mu1>0.15</mu1><mu2>0.15</mu2></gazebo>
+    <gazebo reference="right_flap_link"><mu1>0.15</mu1><mu2>0.15</mu2></gazebo>
 
   </xacro:macro>
 </robot>
