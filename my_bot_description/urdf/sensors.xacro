@@ -4,7 +4,7 @@
   <xacro:macro name="sensors"
                params="parent:=base_link base_z_above_ground:=0.0
                        lidar_x:=0.05 lidar_z:=0.18
-                       camera_x:=0.12 camera_z:=0.52 camera_pitch:=0.35">
+                       camera_x:=0.12 camera_z:=0.75 camera_pitch:=0.40">
 
     <link name="lidar_link">
       <visual>

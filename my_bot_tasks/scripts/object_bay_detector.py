@@ -1,333 +1,175 @@
 #!/usr/bin/env python3
-"""SEARCH > APPROACH > SEAT > CLOSE > CLEAR_SPACE > FIND_BAY > PUSH <> DETOUR
-> ENTER > RELEASE > REVERSE > DONE
-
-The bay strip position is remembered in the odom frame, so losing sight of it
-(behind the carried object or below the camera) does not stop the delivery.
-"""
+"""Perception: coloured objects, yellow bay strip, optional dark bay walls."""
 
 import json
 import math
-import sys
-from collections import deque
 
+import cv2
+import numpy as np
 import rclpy
-from geometry_msgs.msg import TwistStamped
-from nav_msgs.msg import Odometry
+from cv_bridge import CvBridge
 from rclpy.node import Node
 from rclpy.parameter import Parameter
 from rclpy.qos import qos_profile_sensor_data
-from sensor_msgs.msg import LaserScan
-from std_msgs.msg import Float64MultiArray, String
+from rclpy.time import Time
+from sensor_msgs.msg import CameraInfo, Image
+from std_msgs.msg import String
+from tf2_ros import Buffer, TransformException, TransformListener
 
-OPEN = [0.35, -0.35]
-CLOSED = [-0.95, 0.95]
-# reach: object centre ahead of base_footprint when seated
-TARGETS = {
-    "small_sphere": {"gripped": True, "radius": 0.10, "reach": 0.28, "blind": 0.35},
-    "cylinder": {"gripped": True, "radius": 0.10, "reach": 0.28, "blind": 0.35},
-    "large_sphere": {"gripped": False, "radius": 0.30, "reach": 0.72, "blind": 0.55},
+COLORS = {
+    "large_sphere": [((100, 120, 40), (130, 255, 255))],
+    "small_sphere": [((0, 130, 40), (10, 255, 255)), ((170, 130, 40), (180, 255, 255))],
+    "cylinder": [((40, 100, 40), (85, 255, 255))],
 }
-SEAT_AT = 0.65      # floor distance to the target that starts the final drive
-STAGE = 0.70        # line-up point this far before the strip
-BEYOND = 0.45       # object centre ends this far (+ radius) past the strip
-CARRY = ("CLOSE", "CLEAR_SPACE", "FIND_BAY", "PUSH", "DETOUR", "ENTER")
+YELLOW = ((18, 100, 70), (36, 255, 255))
+DARK = ((0, 0, 15), (180, 80, 85))
 
 
-def clamp(value, limit):
-    return max(-limit, min(limit, value))
-
-
-def wrap(angle):
-    return math.atan2(math.sin(angle), math.cos(angle))
-
-
-class VisualPusher(Node):
-    def __init__(self, target):
-        super().__init__("visual_pusher", parameter_overrides=[
+class ObjectBayDetector(Node):
+    def __init__(self):
+        super().__init__("object_bay_detector", parameter_overrides=[
             Parameter("use_sim_time", Parameter.Type.BOOL, True)])
         self.use_wall = self.declare_parameter("use_bay_wall", False).value
-        self.target = target
-        self.cfg = TARGETS[target]
-        self.state = "SEARCH"
-        self.since = None
-        self.pose = None                  # (x, y, yaw) from odom
-        self.history = deque(maxlen=200)  # (stamp, pose)
-        self.points = []                  # LiDAR (x, y, range, degrees)
-        self.scanned = False
-        self.objects = {}
-        self.bay_mid = None               # odom frame
-        self.bay_normal = None            # odom frame, points into the bay
-        self.full_view = False
-        self.err = 0.0
-        self.dist = math.inf
-        self.seat_length = 0.0
-        self.mark = (0.0, 0.0)
-        self.turn = 1.0
-        self.leg = None
-        self.v = 0.0
-        self.w = 0.0
-
-        self.create_subscription(String, "/perception/detections", self.on_det, 10)
-        self.create_subscription(LaserScan, "/scan", self.on_scan, qos_profile_sensor_data)
-        self.create_subscription(Odometry, "/diff_drive_controller/odom", self.on_odom,
+        self.cam_x = self.declare_parameter("camera_x", 0.12).value
+        self.cam_z = self.declare_parameter("camera_z", 0.75).value
+        self.pitch = self.declare_parameter("camera_pitch", 0.40).value
+        self.hfov = self.declare_parameter("camera_hfov", 1.2).value
+        self.focal = None
+        self.have_tf = False
+        self.tf_buffer = Buffer()
+        self.tf_listener = TransformListener(self.tf_buffer, self)
+        self.bridge = CvBridge()
+        self.create_subscription(CameraInfo, "/camera/camera_info", self.on_info,
                                  qos_profile_sensor_data)
-        self.cmd_pub = self.create_publisher(TwistStamped, "/diff_drive_controller/cmd_vel", 10)
-        self.flap_pub = self.create_publisher(Float64MultiArray, "/flap_controller/commands", 10)
-        self.create_timer(0.1, self.loop)
-        self.get_logger().info(f"Target {target}, use_bay_wall={self.use_wall}")
+        self.create_subscription(Image, "/camera/image_raw", self.on_image,
+                                 qos_profile_sensor_data)
+        self.det_pub = self.create_publisher(String, "/perception/detections", 10)
+        self.debug_pub = self.create_publisher(Image, "/perception/debug_image", 10)
+        self.get_logger().info(f"Detector ready, use_bay_wall={self.use_wall}")
 
-    # ---------- inputs ----------
-    def on_odom(self, msg):
-        p, q = msg.pose.pose.position, msg.pose.pose.orientation
-        yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
-        self.pose = (p.x, p.y, yaw)
-        self.history.append((msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9, self.pose))
+    def on_info(self, msg):
+        self.focal = msg.k[0]
 
-    def on_scan(self, msg):
-        self.points = []
-        for i, r in enumerate(msg.ranges):
-            if max(msg.range_min, 0.18) < r < msg.range_max:
-                a = wrap(msg.angle_min + i * msg.angle_increment)
-                self.points.append((r * math.cos(a), r * math.sin(a), r, math.degrees(a)))
-        self.scanned = True
-
-    def on_det(self, msg):
-        data = json.loads(msg.data)
-        self.objects = data.get("objects", {})
-        bay = data.get("bay")
-        if not bay or not self.history:
+    def lookup_camera(self):
+        try:
+            t = self.tf_buffer.lookup_transform(
+                "base_footprint", "camera_link", Time()).transform.translation
+        except TransformException:
+            self.get_logger().warn("No camera TF yet, using camera_x/camera_z",
+                                   throttle_duration_sec=5.0)
             return
-        full = bay["span"] >= 0.7
-        if self.full_view and not full:
-            return  # a partial sliver must not overwrite a whole-strip fix
-        # Use the pose at the moment the picture was taken
-        x, y, yaw = min(self.history, key=lambda s: abs(s[0] - data["stamp"]))[1]
-        c, s = math.cos(yaw), math.sin(yaw)
-        fx, fy = bay["mid"]
-        self.bay_mid = (x + c * fx - s * fy, y + s * fx + c * fy)
-        if full:
-            nx, ny = bay["normal"]
-            self.bay_normal = (c * nx - s * ny, s * nx + c * ny)
-            self.full_view = True
+        self.cam_x, self.cam_z, self.have_tf = t.x, t.z, True
+        self.get_logger().info(f"Camera at x={t.x:.2f} z={t.z:.2f} (from TF)")
 
-    # ---------- helpers ----------
-    def now(self):
-        return self.get_clock().now().nanoseconds * 1e-9
+    def ground(self, u, v, w, h):
+        """Project an image pixel onto the floor, in base_footprint (x, y)."""
+        f = self.focal or (w / 2) / math.tan(self.hfov / 2)
+        xn, yn = (u - w / 2) / f, (v - h / 2) / f
+        down = math.sin(self.pitch) + yn * math.cos(self.pitch)
+        if down < 0.05:
+            return None
+        s = self.cam_z / down
+        forward = s * (math.cos(self.pitch) - yn * math.sin(self.pitch))
+        return (self.cam_x + forward, -s * xn)
 
-    def go(self, state):
-        self.get_logger().info(f"{self.state} -> {state} (dist={self.dist:.2f})")
-        self.state = state
-        self.since = self.now()
-        self.mark = self.pose[:2]
+    def blobs(self, mask):
+        return cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]
 
-    def travelled(self):
-        return math.dist(self.pose[:2], self.mark)
+    def find_bay(self, points, w, h):
+        floor = [self.ground(u, v, w, h) for u, v in points[:, 0]]
+        floor = np.array([p for p in floor if p and math.hypot(*p) < 6.0], np.float32)
+        if len(floor) < 2:
+            return None
+        line = cv2.fitLine(floor, cv2.DIST_L2, 0, 0.01, 0.01).ravel()
+        direction, centre = line[:2], line[2:]
+        along = (floor - centre) @ direction
+        mid = centre + direction * (along.max() + along.min()) / 2
+        normal = np.array([-direction[1], direction[0]])
+        if normal @ mid < 0:
+            normal = -normal
+        return {"mid": [float(mid[0]), float(mid[1])],
+                "normal": [float(normal[0]), float(normal[1])],
+                "span": float(along.max() - along.min())}
 
-    def drive(self, v, w):
-        """Publish with a slew limit so speed changes are smooth."""
-        self.v += clamp(v - self.v, 0.05)
-        self.w += clamp(w - self.w, 0.12)
-        if v == 0.0:
-            self.v = 0.0
-        msg = TwistStamped()
-        msg.header.stamp = self.get_clock().now().to_msg()
-        msg.header.frame_id = "base_footprint"
-        msg.twist.linear.x = float(self.v)
-        msg.twist.angular.z = float(self.w)
-        self.cmd_pub.publish(msg)
+    def on_image(self, msg):
+        if not self.have_tf:
+            self.lookup_camera()
+        frame = self.bridge.imgmsg_to_cv2(msg, desired_encoding="bgr8")
+        h, w = frame.shape[:2]
+        hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+        debug = frame.copy()
+        objects = {}
 
-    def ahead(self):
-        """Nearest LiDAR return in a corridor the width of the robot."""
-        carrying = self.state in CARRY or self.state == "SEAT"
-        return min((x for x, y, r, deg in self.points
-                    if x > 0 and abs(y) < 0.30 and
-                    not (carrying and r < self.cfg["blind"] and abs(deg) <= 35)),
-                   default=math.inf)
+        def mask_of(lo, hi):
+            return cv2.inRange(hsv, np.array(lo), np.array(hi))
 
-    def open_side(self):
-        left = min((r for _, _, r, d in self.points if 25 < d <= 90), default=math.inf)
-        right = min((r for _, _, r, d in self.points if -90 <= d < -25), default=math.inf)
-        return 1.0 if left >= right else -1.0
+        def record(name, x, y, bw, bh, color):
+            objects[name] = {
+                "detected": True,
+                "cx_norm": round((x + bw / 2 - w / 2) / (w / 2), 3),
+                "cy_norm": round((y + bh / 2 - h / 2) / (h / 2), 3),
+                "w_frac": round(bw / w, 3),
+                "area": bw * bh,
+            }
+            cv2.rectangle(debug, (x, y), (x + bw, y + bh), color, 2)
+            cv2.putText(debug, name, (x, max(20, y - 6)),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 2)
 
-    def bay_frame(self):
-        """Strip centre, direction into bay, and our progress past the strip."""
-        mx, my = self.bay_mid
-        if self.bay_normal:
-            nx, ny = self.bay_normal
-        else:
-            d = math.dist(self.pose[:2], self.bay_mid) or 1.0
-            nx, ny = (mx - self.pose[0]) / d, (my - self.pose[1]) / d
-        progress = (self.pose[0] - mx) * nx + (self.pose[1] - my) * ny
-        return mx, my, nx, ny, progress
+        for name, ranges in COLORS.items():
+            mask = np.zeros((h, w), dtype=np.uint8)
+            for lo, hi in ranges:
+                mask = cv2.bitwise_or(mask, mask_of(lo, hi))
+            mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+            found = [c for c in self.blobs(mask) if cv2.contourArea(c) >= 100]
+            if not found:
+                continue
+            x, y, bw, bh = cv2.boundingRect(max(found, key=cv2.contourArea))
+            record(name, x, y, bw, bh, (0, 0, 255))
+            point = self.ground(x + bw / 2, y + bh, w, h)
+            if point:
+                objects[name]["dist"] = round(math.hypot(*point), 3)
 
-    def steer_to(self, x, y, speed):
-        err = wrap(math.atan2(y - self.pose[1], x - self.pose[0]) - self.pose[2])
-        turn = clamp(1.5 * err, 0.6)
-        if abs(err) > 0.5:
-            self.drive(0.0, math.copysign(max(abs(turn), 0.35), err))
-        else:
-            self.drive(speed, turn)
+        mask = cv2.morphologyEx(mask_of(*YELLOW), cv2.MORPH_CLOSE, np.ones((3, 9), np.uint8))
+        parts = [c for c in self.blobs(mask)
+                 if cv2.boundingRect(c)[2] >= 6 and
+                 max(cv2.contourArea(c), cv2.boundingRect(c)[2]) >= 15]
+        bay = None
+        if parts:
+            points = np.vstack(parts)
+            record("bay_strip", *cv2.boundingRect(points), (0, 230, 255))
+            bay = self.find_bay(points, w, h)
+        if bay:
+            self.get_logger().info(
+                f"strip mid=({bay['mid'][0]:.2f}, {bay['mid'][1]:.2f}) span={bay['span']:.2f}",
+                throttle_duration_sec=2.0)
 
-    # ---------- state machine ----------
-    def loop(self):
-        if self.now() == 0.0:
-            return
-        if self.pose is None or not self.scanned:
-            self.get_logger().warn("Waiting for /scan and odom...", throttle_duration_sec=2.0)
-            return
-        if self.since is None:
-            self.since, self.mark = self.now(), self.pose[:2]
-        t = self.now() - self.since
-        cfg = self.cfg
-        obj = self.objects.get(self.target)
-        final = BEYOND + cfg["radius"] - cfg["reach"]  # robot position past the strip
+        if self.use_wall:
+            mask = mask_of(*DARK)
+            mask[int(0.6 * h):] = 0
+            walls = [c for c in self.blobs(mask) if cv2.contourArea(c) >= 300]
+            if walls:
+                record("bay_wall", *cv2.boundingRect(max(walls, key=cv2.contourArea)),
+                       (255, 0, 255))
 
-        closed = cfg["gripped"] and self.state in CARRY
-        self.flap_pub.publish(Float64MultiArray(data=CLOSED if closed else OPEN))
-
-        if self.state == "SEARCH":
-            if obj:
-                self.err, self.dist = obj["cx_norm"], obj.get("dist", math.inf)
-                self.go("APPROACH")
-            elif t % 18 < 13:
-                self.drive(0.0, 0.50)
-            elif self.ahead() > 0.75:
-                self.drive(0.30, 0.0)
-            else:
-                self.drive(0.0, 0.50 * self.open_side())
-
-        elif self.state == "APPROACH":
-            if not obj:
-                self.drive(0.0, 0.0)
-                self.go("SEARCH")
-                return
-            self.err += 0.4 * (obj["cx_norm"] - self.err)  # low-pass filter
-            self.dist = obj.get("dist", self.dist)
-            err = 0.0 if abs(self.err) < 0.04 else self.err
-            turn = clamp(-0.8 * err, 0.45)
-            if self.dist <= SEAT_AT:
-                if abs(self.err) < 0.12:
-                    self.seat_length = max(
-                        0.20, self.dist + cfg["radius"] - cfg["reach"] + 0.10)
-                    self.go("SEAT")
-                else:
-                    self.drive(-0.10, turn)  # back off and re-aim
-            elif self.dist > 1.2 and self.ahead() < 0.70:
-                self.drive(0.05, 0.45 * self.open_side())
-            else:
-                speed = min(0.35, 0.12 + 0.25 * (self.dist - SEAT_AT))
-                self.drive(speed * max(0.2, 1 - 2 * abs(err)), turn)
-
-        elif self.state == "SEAT":
-            if self.travelled() < self.seat_length and t < 5.0:
-                self.drive(0.28 if self.seat_length - self.travelled() > 0.15 else 0.12, 0.0)
-            else:
-                self.drive(0.0, 0.0)
-                self.go("CLOSE")
-
-        elif self.state == "CLOSE":
-            self.drive(0.0, 0.0)
-            if t > 1.5:
-                self.bay_mid, self.bay_normal, self.full_view = None, None, False
-                self.turn = self.open_side()
-                self.go("CLEAR_SPACE")
-
-        elif self.state == "CLEAR_SPACE":
-            if self.ahead() < 0.60 and t < 8.0:
-                self.drive(0.0, 0.40 * self.turn)
-            else:
-                self.go("FIND_BAY")
-
-        elif self.state == "FIND_BAY":
-            wall = self.objects.get("bay_wall") if self.use_wall else None
-            if self.bay_mid:
-                self.go("PUSH")
-            elif t % 20 < 14:
-                if wall and abs(wall["cx_norm"]) >= 0.20:
-                    speed = max(0.25, min(0.45, abs(wall["cx_norm"]) * 0.6))
-                    self.drive(0.0, -math.copysign(speed, wall["cx_norm"]))
-                elif wall and self.ahead() > 0.90:
-                    self.drive(0.20, 0.0)  # hint only: never enters or releases
-                else:
-                    self.drive(0.0, 0.45)
-            elif self.ahead() > 0.75:
-                self.drive(0.28, 0.0)
-            else:
-                self.drive(0.0, 0.45 * self.open_side())
-
-        elif self.state == "PUSH":
-            mx, my, nx, ny, progress = self.bay_frame()
-            side = -(self.pose[0] - mx) * ny + (self.pose[1] - my) * nx
-            # Line up before the strip, then go straight through
-            if abs(side) < 0.25 and -STAGE - 0.2 < progress < final:
-                self.go("ENTER")
-                return
-            goal = (mx - STAGE * nx, my - STAGE * ny)
-            gap = math.dist(self.pose[:2], goal)
-            if gap < 0.15:
-                self.go("ENTER")
-            elif self.ahead() < min(0.70, gap + 0.20):
-                self.turn = self.open_side()
-                self.leg = None
-                self.go("DETOUR")
-            else:
-                self.steer_to(*goal, 0.32)
-
-        elif self.state == "DETOUR":
-            # Commit to one turn direction until clear, then drive past
-            if self.ahead() < 0.70:
-                self.leg = None
-                self.drive(0.0, 0.45 * self.turn)
-                return
-            if self.leg is None:
-                self.leg = self.pose[:2]
-            if math.dist(self.pose[:2], self.leg) < 0.60:
-                self.drive(0.28, 0.0)
-            else:
-                self.go("PUSH")
-
-        elif self.state == "ENTER":
-            mx, my, nx, ny, progress = self.bay_frame()
-            if progress >= final:
-                self.drive(0.0, 0.0)
-                self.go("RELEASE")
-            elif self.ahead() < 0.40:
-                # Never release short of the strip
-                self.drive(0.0, 0.0)
-                if progress >= final - 0.20:
-                    self.go("RELEASE")
-                else:
-                    self.turn, self.leg = self.open_side(), None
-                    self.go("DETOUR")
-            else:
-                aim = max(final, progress + 0.5)
-                self.steer_to(mx + aim * nx, my + aim * ny, 0.25)
-
-        elif self.state == "RELEASE":
-            self.drive(0.0, 0.0)
-            if t > 1.5:
-                self.go("REVERSE")
-
-        elif self.state == "REVERSE":
-            if self.travelled() < 0.60:
-                self.drive(-0.22, 0.0)
-            else:
-                self.drive(0.0, 0.0)
-                self.go("DONE")
-
-        else:
-            self.drive(0.0, 0.0)
+        stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+        self.det_pub.publish(String(data=json.dumps(
+            {"stamp": stamp, "objects": objects, "bay": bay})))
+        out = self.bridge.cv2_to_imgmsg(debug, encoding="bgr8")
+        out.header = msg.header
+        self.debug_pub.publish(out)
 
 
 def main():
     rclpy.init()
-    args = rclpy.utilities.remove_ros_args(sys.argv)
-    node = VisualPusher(args[1] if len(args) > 1 else "small_sphere")
+    node = ObjectBayDetector()
     try:
         rclpy.spin(node)
     except KeyboardInterrupt:
         pass
+    finally:
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == "__main__":
