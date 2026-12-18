@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Multi-object autonomous delivery loop:
 SPIN_180 > SEARCH > APPROACH > SEAT > CLOSE > CLEAR_SPACE > SCAN_AFTER_GRAB >
-GO_START > FIND_BAY > PUSH > ENTER > RELEASE > REVERSE > RETURN_START > (next object or DONE)
+(GO_START > FIND_BAY only if the bay was not seen) > PUSH > ENTER > RELEASE >
+REVERSE > RETURN_START > (next object or DONE)
 
+The bay (yellow strip) is locked ONCE from a good view and reused for every object.
 DETOUR returns to whichever state called it (GO_START, PUSH, or RETURN_START).
 Usage:
   ros2 run my_bot_tasks visual_push.py all
@@ -24,20 +26,21 @@ from sensor_msgs.msg import LaserScan
 from std_msgs.msg import Float64MultiArray, String
 
 # blind: front LiDAR returns closer than this are treated as the held object
+# carry_w: max turn rate (rad/s) while carrying, so a big object does not bind or stall
 TARGETS = {
     "small_sphere": {
         "radius": 0.10, "reach": 0.28, "extra": 0.04, "blind": 0.38, "blind_deg": 38,
-        "close_lead": 0.12, "clear": 0.70,
+        "close_lead": 0.12, "clear": 0.70, "carry_w": None,
         "open": [0.55, -0.55], "closed": [-0.17, 0.17],
     },
     "cylinder": {
         "radius": 0.10, "reach": 0.28, "extra": 0.10, "blind": 0.38, "blind_deg": 38,
-        "close_lead": 0.12, "clear": 0.70,
+        "close_lead": 0.12, "clear": 0.70, "carry_w": None,
         "open": [0.55, -0.55], "closed": [-0.17, 0.17],
     },
     "large_sphere": {
         "radius": 0.30, "reach": 0.54, "extra": 0.12, "blind": 0.75, "blind_deg": 60,
-        "close_lead": 0.0, "clear": 0.95,
+        "close_lead": 0.0, "clear": 0.95, "carry_w": 0.35,
         "open": [0.80, -0.80], "closed": [0.38, -0.38],
     },
 }
@@ -55,9 +58,10 @@ GOOD_SPAN = 0.40        # strip width (m) that counts as a reliable view
 SURVEY_TIME = 13.0
 SEARCH_LIMIT = 30.0     # give up looking for the target after this many seconds
 SCAN_SPEED = 0.50
+ONE_SPIN = 2.0 * math.pi
 PUSH_LIMIT = 45.0       # sim seconds before PUSH commits to ENTER
 ENTER_LIMIT = 25.0
-ENTER_SPEED = 0.48      # large_sphere stalled against the flaps at 0.38
+ENTER_SPEED = 0.48      # stronger push so the large_sphere does not stall
 CARRY = ("CLOSE", "CLEAR_SPACE", "SCAN_AFTER_GRAB", "GO_START", "FIND_BAY", "PUSH", "DETOUR", "ENTER",
          "RELOCATE")
 
@@ -110,6 +114,7 @@ class VisualPusher(Node):
         self.err = 0.0
         self.heading_err = 0.0
         self.turning = False
+        self.straight = False     # steer_to hysteresis: inside the deadband
         self.lost = 0
         self.dist = math.inf
         self.seat_length = 0.0
@@ -177,7 +182,8 @@ class VisualPusher(Node):
             return
         if self.state in ("ENTER", "RELEASE", "REVERSE", "DONE"):
             return
-        # One-time lock: once a reliable (wide) view is stored, never overwrite it
+        # PERMANENT lock: once a reliable (wide) view is stored it is never overwritten,
+        # not even for the next objects
         if self.bay_mid is not None and self.bay_span >= GOOD_SPAN:
             return
         good = self.live_span >= GOOD_SPAN
@@ -198,7 +204,8 @@ class VisualPusher(Node):
             normal = ((mid[0] - x) / d, (mid[1] - y) / d)
         self.bay_mid, self.bay_normal, self.bay_span = mid, normal, self.live_span
         self.get_logger().info(
-            f"Bay lock span={self.live_span:.2f} mid={fmt(mid)} normal={fmt(normal)}",
+            f"Bay lock span={self.live_span:.2f} mid={fmt(mid)} normal={fmt(normal)}"
+            f"{' (PERMANENT)' if good else ' (sliver, may be upgraded)'}",
             throttle_duration_sec=2.0)
 
     # ---------------------------------------------------------------- helpers
@@ -212,6 +219,7 @@ class VisualPusher(Node):
         self.since = self.now()
         self.lost = 0
         self.turning = False
+        self.straight = False
         self.mark = self.pose[:2]
         self.track.clear()
         if state in ("SPIN_180", "SCAN_AFTER_GRAB", "FIND_BAY"):
@@ -227,6 +235,10 @@ class VisualPusher(Node):
         return math.dist(self.pose[:2], self.mark)
 
     def drive(self, v, w):
+        # Gentle turn rate while carrying a big object (large_sphere binds / stalls otherwise)
+        cap = self.cfg.get("carry_w")
+        if cap and self.carrying():
+            w = clamp(w, cap)
         self.v += clamp(v - self.v, 0.12)
         self.w += clamp(w - self.w, 0.25)
         if v == 0.0:
@@ -370,7 +382,12 @@ class VisualPusher(Node):
         if self.turning:
             self.drive(0.0, math.copysign(0.80, err))
             return
-        turn = 0.0 if abs(err) < 0.14 else clamp(1.5 * err, 0.85)   # wider deadband: no jitter
+        # Deadband with hysteresis: go straight inside 0.14 rad, only steer again past 0.22 rad
+        if abs(err) < 0.14:
+            self.straight = True
+        elif abs(err) > 0.22:
+            self.straight = False
+        turn = 0.0 if self.straight else clamp(1.2 * err, 0.70)
         self.drive(speed * max(0.5, 1.0 - 0.5 * abs(err)), turn)
 
     def diagnostics(self, final):
@@ -429,13 +446,12 @@ class VisualPusher(Node):
                 return
 
         if self.state == "SPIN_180":
-            # Learn where the bay is BEFORE picking anything up (up to a full turn)
+            # Turn 180 degrees to face the field; approach the target as soon as it is seen
             self.count_spin()
-            known = self.bay_span >= GOOD_SPAN
-            if obj and (known or self.spun >= 2 * math.pi):
+            if obj:
                 self.err, self.dist = obj["cx_norm"], obj.get("dist", math.inf)
                 self.go("APPROACH")
-            elif self.spun < (math.pi if known else 2.2 * math.pi):
+            elif self.spun < math.pi:
                 self.drive(0.0, SCAN_SPEED)
             else:
                 self.drive(0.0, 0.0)
@@ -474,10 +490,10 @@ class VisualPusher(Node):
                     self.drive(self.v * 0.5, 0.0)
                 return
             self.lost = 0
-            self.err += 0.4 * (obj["cx_norm"] - self.err)
+            self.err += 0.4 * (obj["cx_norm"] - self.err)      # smoothed bearing
             self.dist = obj.get("dist", self.dist)
-            err = 0.0 if abs(self.err) < 0.04 else self.err
-            turn = clamp(-0.8 * err, 0.45)
+            err = 0.0 if abs(self.err) < 0.05 else self.err    # deadband: no oscillation
+            turn = clamp(-0.7 * err, 0.40)
             ahead = self.ahead()
             # Divert if pinned, UNLESS target is centered AND at SEAT_AT distance.
             target_centered = (self.dist <= SEAT_AT and abs(self.err) < 0.09)
@@ -521,25 +537,30 @@ class VisualPusher(Node):
                 self.go("SCAN_AFTER_GRAB")
 
         elif self.state == "SCAN_AFTER_GRAB":
-            # Bay already locked with a reliable view: go straight to GO_START, no spinning
-            self.count_spin()
+            # STRICTLY ONE spin (<= 2*pi). Bay already locked (this or an earlier object)
+            # -> no spin at all, go straight to the bay.
             if self.bay_mid is not None and self.bay_span >= GOOD_SPAN:
                 self.drive(0.0, 0.0)
+                self.get_logger().info("Bay known: going straight to the bay")
                 self.start_push()
-            elif self.spun >= 2.1 * math.pi or t > 20.0:
-                self.drive(0.0, 0.0)
-                self.go_start_t0 = self.now()
-                self.go("GO_START")
             else:
-                self.drive(0.0, SCAN_SPEED)
+                self.count_spin()
+                if self.spun >= ONE_SPIN or t > 25.0:
+                    # One spin finished without a good view: drive to the pad, spin once more there
+                    self.drive(0.0, 0.0)
+                    self.get_logger().warn("Bay not found in one spin: GO_START")
+                    self.go_start_t0 = self.now()
+                    self.go("GO_START")
+                else:
+                    self.drive(0.0, SCAN_SPEED)
 
         elif self.state == "GO_START":
+            # Only reached when the bay was NOT found after grabbing
+            gap = math.dist(self.pose[:2], self.home)
             if self.bay_mid is not None and self.bay_span >= GOOD_SPAN:
                 self.drive(0.0, 0.0)
                 self.start_push()
-                return
-            gap = math.dist(self.pose[:2], self.home)
-            if gap <= self.start_radius or self.now() - self.go_start_t0 >= 35.0:
+            elif gap <= self.start_radius or self.now() - self.go_start_t0 >= 35.0:
                 self.drive(0.0, 0.0)
                 self.get_logger().info(f"Leaving GO_START, {gap:.2f} m from start pad")
                 if self.bay_mid is not None:
@@ -552,9 +573,9 @@ class VisualPusher(Node):
                 self.steer_to(*self.home, 0.50)
 
         elif self.state == "FIND_BAY":
-            # Committed scan: nothing interrupts the turn except a good lock
+            # STRICTLY ONE spin at the start pad; stop the moment a good view is locked
             self.count_spin()
-            full_turn = self.spun >= 2.1 * math.pi
+            full_turn = self.spun >= ONE_SPIN
             if self.bay_span >= GOOD_SPAN or (full_turn and self.bay_mid is not None):
                 self.drive(0.0, 0.0)
                 self.start_push()
@@ -562,11 +583,12 @@ class VisualPusher(Node):
                 self.drive(0.0, SCAN_SPEED)
             else:
                 self.get_logger().warn(
-                    "No yellow strip after a full scan: moving to a new viewpoint")
+                    "No yellow strip after one spin: moving to a new viewpoint")
                 self.leg = None
                 self.go("RELOCATE")
 
         elif self.state == "RELOCATE":
+            # Fallback only: without a bay the robot would otherwise have nowhere to go
             if self.bay_mid is not None:
                 self.start_push()
             elif self.travelled() >= 1.0 or t > 20.0:
@@ -636,7 +658,7 @@ class VisualPusher(Node):
                 else:
                     self.drive(0.0, 0.60 * self.turn)
             else:
-                # Step 3: drive past before looking at the goal again
+                # Step 3: drive well past (DETOUR_LEG) before looking at the goal again
                 if ahead < PINNED or (empty and self.snag()):
                     self.drive(0.0, 0.0)
                     self.back_off(False)
@@ -676,7 +698,7 @@ class VisualPusher(Node):
                 self.steer_to(mx + aim * nx, my + aim * ny, ENTER_SPEED)
 
         elif self.state == "RELEASE":
-            self.drive(0.0, 0.0)
+            self.drive(0.0, 0.0)       # flaps open (RELEASE is not a carrying state)
             if t > 1.2:
                 self.go_start_t0 = self.now()
                 self.go("REVERSE")
