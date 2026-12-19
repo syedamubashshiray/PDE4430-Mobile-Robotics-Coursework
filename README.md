@@ -116,4 +116,5 @@ ros2 run my_bot_tasks visual_push
 * **Overall Summary (Random 3-Object Runs):** **5 / 7** trials delivered **3 / 3** objects (**19 / 21** total objects delivered); average full-success time **`05:32`**.
 
 ## 9. Demo Video
-The demo video shows the system pipeline, the SLAM map, a full Trial 1 run (all three objects), and the 7-trial results table.
+The demo video shows the system pipeline, the SLAM map, a full Trial 1 run (all three objects), and the 7-trial results table. "https://youtu.be/AwS27vmEs7U?si=D81joz28Ko8mhKmQ"
+
