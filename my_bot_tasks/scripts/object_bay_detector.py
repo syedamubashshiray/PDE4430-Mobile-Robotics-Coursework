@@ -29,7 +29,7 @@ class ObjectBayDetector(Node):
     def __init__(self):
         super().__init__("object_bay_detector", parameter_overrides=[
             Parameter("use_sim_time", Parameter.Type.BOOL, True)])
-        self.use_wall = self.declare_parameter("use_bay_wall", False).value
+        self.use_wall = self.declare_parameter("False", False).value
         self.cam_x = self.declare_parameter("camera_x", 0.12).value
         self.cam_z = self.declare_parameter("camera_z", 0.75).value
         self.pitch = self.declare_parameter("camera_pitch", 0.40).value
@@ -45,7 +45,7 @@ class ObjectBayDetector(Node):
                                  qos_profile_sensor_data)
         self.det_pub = self.create_publisher(String, "/perception/detections", 10)
         self.debug_pub = self.create_publisher(Image, "/perception/debug_image", 10)
-        self.get_logger().info(f"Detector ready, use_bay_wall={self.use_wall}")
+        self.get_logger().info(f"Detector ready, False={self.use_wall}")
 
     def on_info(self, msg):
         self.focal = msg.k[0]

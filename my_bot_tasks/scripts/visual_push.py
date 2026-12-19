@@ -66,6 +66,12 @@ ENTER_SPEED = 0.48
 CARRY = ("CLOSE", "CLEAR_SPACE", "SCAN_AFTER_GRAB", "GO_START", "FIND_BAY", "PUSH", "DETOUR", "ENTER",
          "RELOCATE")
 
+# ---- cylinder-only tuning (spheres never read these) ----
+CYL_SEAT_DIST = 1.35        # start the final straight-in grab from this distance
+CYL_SEAT_ERR = 0.14         # max bearing error (rad) allowed to start the grab
+CYL_LOST_LIMIT = 150        # ticks (0.1 s each) to keep driving to a remembered cylinder
+CYL_TARGET_BLEND = 0.35     # low-pass on the world-frame target estimate (less jitter)
+
 
 def clamp(value, limit):
     return max(-limit, min(limit, value))
@@ -109,6 +115,7 @@ class VisualPusher(Node):
         self.bay_normal = None
         self.bay_span = 0.0
         self.live_span = 0.0
+        self.bay_lock_dist = None     # robot -> bay distance when the lock was taken
         self.spin_last = None
         self.spun = 0.0
         self.err = 0.0
@@ -182,6 +189,28 @@ class VisualPusher(Node):
         min_span = 0.03 if self.target == "cylinder" else 0.08
         if self.live_span < min_span or not self.history:
             return
+        # CYLINDER FIX: a permanent lock taken from far away can have a depth error of 0.5 m or
+        # more (camera range is optimistic at distance), so the cylinder was released ON the strip.
+        # While pushing/entering, correct ONLY the depth of the lock (along the bay normal) using
+        # any closer, still-reliable view. Lateral position and normal are left untouched.
+        if (self.target == "cylinder" and self.bay_mid is not None and self.bay_normal is not None
+                and self.bay_span >= GOOD_SPAN and self.live_span >= 0.15
+                and self.bay_lock_dist is not None and self.state in ("PUSH", "ENTER")):
+            rx, ry, ryaw = min(self.history, key=lambda s: abs(s[0] - data["stamp"]))[1]
+            cr, sr = math.cos(ryaw), math.sin(ryaw)
+            fx, fy = bay["mid"]
+            new_mid = (rx + cr * fx - sr * fy, ry + sr * fx + cr * fy)
+            d_new = math.dist((rx, ry), new_mid)
+            if d_new < self.bay_lock_dist - 0.10:
+                nx, ny = self.bay_normal
+                shift = (new_mid[0] - self.bay_mid[0]) * nx + (new_mid[1] - self.bay_mid[1]) * ny
+                shift = clamp(shift, 1.0)
+                self.bay_mid = (self.bay_mid[0] + shift * nx, self.bay_mid[1] + shift * ny)
+                self.bay_lock_dist = d_new
+                self.get_logger().info(
+                    f"Bay depth refined by {shift:+.2f} m from {d_new:.2f} m away -> mid={fmt(self.bay_mid)}",
+                    throttle_duration_sec=1.0)
+            return
         # Only detect/lock the bay strip AFTER grabbing the object
         if not self.carrying() or self.state in ("ENTER", "RELEASE", "REVERSE", "DONE"):
             return
@@ -211,6 +240,7 @@ class VisualPusher(Node):
                 self.get_logger().warn(
                     f"Flipped inverted bay normal -> {fmt(normal)} (robot={fmt((x, y))})")
         self.bay_mid, self.bay_normal, self.bay_span = mid, normal, self.live_span
+        self.bay_lock_dist = math.dist((x, y), mid)
         self.get_logger().info(
             f"Bay lock span={self.live_span:.2f} mid={fmt(mid)} normal={fmt(normal)} robot={fmt((x, y))}"
             f"{' (PERMANENT)' if good else ' (sliver, may be upgraded)'}",
@@ -219,6 +249,44 @@ class VisualPusher(Node):
     # ---------------------------------------------------------------- helpers
     def now(self):
         return self.get_clock().now().nanoseconds * 1e-9
+
+    # STARTPAD_BAY_SCAN_PATCH
+    def _cyl_startpad_scan_step(self):
+        now_t = self.now() if hasattr(self, 'now') else 0.0
+        if not hasattr(self, '_cyl_scan_t0'):
+            self._cyl_scan_t0 = now_t
+        elapsed = now_t - self._cyl_scan_t0
+        has_bay = bool(
+            getattr(self, 'bay_seen', False)
+            or getattr(self, 'bay_mid', None) is not None
+            or getattr(self, 'bay_rect', None) is not None
+        )
+        if has_bay and elapsed > 2.5:
+            delattr(self, '_cyl_scan_t0')
+            self.retries = 0
+            self.start_push()   # FIX: was self.go('PUSH') which left push_t0 = None and crashed PUSH
+            return True
+        pad = (
+            getattr(self, 'start_pad', None)
+            or getattr(self, 'start_pose', None)
+            or getattr(self, 'home_pose', None)
+        )
+        pose = getattr(self, 'pose', None)
+        if pad is not None and pose is not None and len(pad) >= 2 and len(pose) >= 2:
+            dx, dy = pad[0] - pose[0], pad[1] - pose[1]
+            if (dx * dx + dy * dy) ** 0.5 > 0.65 and elapsed < 12.0:
+                yaw = pose[2] if len(pose) > 2 else 0.0
+                err = (math.atan2(dy, dx) - yaw + math.pi) % (2 * math.pi) - math.pi
+                if abs(err) > 0.35:
+                    self.drive(0.0, max(-0.55, min(0.55, 1.2 * err)))
+                else:
+                    self.drive(0.22, max(-0.35, min(0.35, 0.8 * err)))
+                return True
+        if elapsed < 18.0:
+            self.drive(0.0, 0.45)
+            return True
+        delattr(self, '_cyl_scan_t0')
+        return False
 
     def go(self, state):
         self.get_logger().info(
@@ -276,6 +344,16 @@ class VisualPusher(Node):
                     if not (p[2] < self.cfg["blind"] and abs(p[3]) <= self.cfg["blind_deg"])]
         obj = self.objects.get(self.target)
         if not obj or "dist" not in obj:
+            # CYLINDER FIX: when the cylinder is momentarily hidden, still ignore the LiDAR
+            # points that belong to the cylinder itself (using the remembered world position).
+            # Before, steer_avoid() treated the target as an obstacle and circled around it.
+            if self.target == "cylinder" and self.state == "APPROACH" and self.target_world is not None:
+                x, y, yaw = self.pose
+                c, s = math.cos(yaw), math.sin(yaw)
+                dx, dy = self.target_world[0] - x, self.target_world[1] - y
+                tx, ty = c * dx + s * dy, -s * dx + c * dy
+                limit = self.cfg["radius"] + 0.15
+                return [p for p in self.points if math.hypot(p[0] - tx, p[1] - ty) > limit]
             return self.points
         bearing = -0.6 * obj["cx_norm"]
         reach = obj["dist"] + self.cfg["radius"]
@@ -349,6 +427,13 @@ class VisualPusher(Node):
         return mx, my, nx, ny, dx * nx + dy * ny, -dx * ny + dy * nx
 
     def detour(self, back, forced=False):
+        # CYLINDER_GAP_COMMIT_PATCH
+        if getattr(self, "target", None) == "cylinder":
+            now_t = self.now() if hasattr(self, "now") else 0.0
+            last_d = getattr(self, "_cyl_last_detour", -999.0)
+            if now_t - last_d < 10.0 and getattr(self, "state", "") == "DETOUR":
+                return
+            self._cyl_last_detour = now_t
         side = self.open_side()
         near_last = (self.detour_from is not None and back == self.detour_back
                      and math.dist(self.pose[:2], self.detour_from) < 1.2)
@@ -406,6 +491,9 @@ class VisualPusher(Node):
         goal_rel = wrap(math.atan2(y - self.pose[1], x - self.pose[0]) - yaw)
         self.heading_err = goal_rel
         corridor_half = 0.50 if (self.carrying() and self.target == "large_sphere") else 0.42
+        # CYLINDER: slightly narrower corridor when empty-handed so it can slip between pillars
+        if self.target == "cylinder" and not self.carrying():
+            corridor_half = 0.36
         max_look = min(2.2, max(0.85, goal_dist + 0.35))
         obs = [(px, py) for px, py, r, _ in self.obstacles() if r <= max_look + corridor_half]
 
@@ -434,8 +522,14 @@ class VisualPusher(Node):
             clr = ray_clear(ang)
             if clr < 0.55:
                 continue
-            goal_cost = abs(wrap(ang - goal_rel))
-            clr_cost = 3.0 * (1.5 - min(clr, 1.5))
+            if self.target == "cylinder":
+                # CYLINDER FIX: stay pointed at the goal. The old cost (3.0 * (1.5 - clr)) made a
+                # long open corridor AWAY from the goal beat a short one toward it -> wandering.
+                goal_cost = 1.5 * abs(wrap(ang - goal_rel))
+                clr_cost = 1.5 * (max_look - min(clr, max_look))
+            else:
+                goal_cost = abs(wrap(ang - goal_rel))
+                clr_cost = 3.0 * (1.5 - min(clr, 1.5))
             mem_w = 2.2 if self.target == "cylinder" else 0.55
             mem_cost = mem_w * abs(wrap(ang - prev_rel)) if prev_rel is not None else 0.0
             cost = goal_cost + clr_cost + mem_cost
@@ -478,6 +572,89 @@ class VisualPusher(Node):
             f"ahead={self.ahead():.2f} heading_err={self.heading_err:.2f} "
             f"span={self.bay_span:.2f} avoid={avoid} v={self.v:.2f} w={self.w:.2f}",
             throttle_duration_sec=1.0)
+
+    # ---------------------------------------------------------------- cylinder approach
+    def cylinder_approach(self, obj):
+        """Cylinder-only APPROACH. Spheres never call this.
+1. While the cylinder is visible, keep a smoothed world-frame position of it.
+2. Far away: steer_avoid() toward that position (cylinder itself is not an obstacle).
+3. Close and lined up: SEAT (straight-in grab). Close but not lined up: rotate in place.
+4. If it drops out of view (too close / hidden), keep going to the remembered spot,
+           then grab if lined up. Give up to SEARCH after CYL_LOST_LIMIT ticks."""
+        if obj is not None:
+            self.lost = 0
+            self.err = float(obj["cx_norm"])
+            self.dist = float(obj.get("dist") or self.dist)
+            raw_err = -0.6 * self.err
+            self.heading_err = raw_err
+            if self.dist < 8.0 and (self.target_world is None or self.ahead() > 0.90
+                                    or self.dist < 1.30):
+                x, y, yaw = self.pose
+                fresh = (x + self.dist * math.cos(yaw + raw_err),
+                         y + self.dist * math.sin(yaw + raw_err))
+                if self.target_world is None or self.dist < 1.30:
+                    # close up the camera reading is accurate: trust it directly
+                    self.target_world = fresh
+                else:
+                    a = CYL_TARGET_BLEND
+                    self.target_world = (
+                        self.target_world[0] + a * (fresh[0] - self.target_world[0]),
+                        self.target_world[1] + a * (fresh[1] - self.target_world[1]),
+                    )
+
+            if self.dist <= CYL_SEAT_DIST:
+                if abs(raw_err) < CYL_SEAT_ERR:
+                    self.seat_length = max(0.20, self.dist - self.cfg["reach"] + self.cfg["extra"])
+                    self.search_t0 = None
+                    self.closing = False
+                    self.target_world = None
+                    self.go("SEAT")
+                else:
+                    # line up before the straight-in grab
+                    self.avoid_world_yaw = None
+                    self.drive(0.0, clamp(1.1 * raw_err, 0.45))
+            elif self.target_world is not None:
+                if not self.steer_avoid(*self.target_world, 0.45):
+                    self.drive(0.0, 0.0)
+                    if self.retries >= 2:
+                        if not self._cyl_startpad_scan_step():
+                            self.detour("APPROACH", forced=True)
+                    else:
+                        self.detour("APPROACH", forced=True)
+            else:
+                self.avoid_world_yaw = None
+                self.drive(0.20, clamp(1.35 * raw_err, 0.50))
+            return
+
+        # ---- cylinder not visible this tick
+        self.lost += 1
+        if self.target_world is None or self.lost > CYL_LOST_LIMIT:
+            self.target_world = None
+            self.drive(0.0, 0.0)
+            self.go("SEARCH")
+            return
+        gap = math.dist(self.pose[:2], self.target_world)
+        if gap > 0.45:
+            if not self.steer_avoid(*self.target_world, 0.42):
+                self.drive(0.0, 0.0)
+                if self.retries >= 2:
+                    if not self._cyl_startpad_scan_step():
+                        self.detour("APPROACH", forced=True)
+                else:
+                    self.detour("APPROACH", forced=True)
+            return
+        # right on top of the remembered spot (it is below the camera view): line up, then grab
+        e = wrap(math.atan2(self.target_world[1] - self.pose[1],
+                            self.target_world[0] - self.pose[0]) - self.pose[2])
+        self.heading_err = e
+        if abs(e) > CYL_SEAT_ERR + 0.10:
+            self.drive(0.0, clamp(1.1 * e, 0.45))
+        else:
+            self.seat_length = max(0.20, gap - self.cfg["reach"] + self.cfg["extra"])
+            self.search_t0 = None
+            self.closing = False
+            self.target_world = None
+            self.go("SEAT")
 
     # ---------------------------------------------------------------- state machine
     def loop(self):
@@ -558,50 +735,9 @@ class VisualPusher(Node):
                 self.drive(0.0, 0.85 * self.open_side())
 
         elif self.state == "APPROACH":
-            # cylinder-only locked target_world approach (spheres untouched)
+            # cylinder-only approach lives in its own method (spheres untouched below)
             if self.target == "cylinder":
-                if obj is not None:
-                    self.lost = 0
-                    self.err = float(obj["cx_norm"])
-                    self.dist = float(obj.get("dist") or self.dist)
-                    raw_err = -0.6 * self.err
-                    self.heading_err = raw_err
-                    if self.dist < 8.0 and (self.target_world is None or self.ahead() > 0.90 or self.dist < 1.30):
-                        x, y, yaw = self.pose
-                        self.target_world = (
-                            x + self.dist * math.cos(yaw + raw_err),
-                            y + self.dist * math.sin(yaw + raw_err),
-                        )
-                else:
-                    self.lost += 1
-                    if self.target_world is not None:
-                        gap = math.dist(self.pose[:2], self.target_world)
-                        if gap > 0.45:
-                            if not self.steer_avoid(*self.target_world, 0.42):
-                                self.drive(0.0, 0.0)
-                                self.detour("APPROACH", forced=True)
-                            return
-                    self.target_world = None
-                    self.drive(0.0, 0.0)
-                    self.go("SEARCH")
-                    return
-                raw_err = -0.6 * self.err
-                if self.dist <= SEAT_AT:
-                    if abs(raw_err) < 0.10:
-                        self.seat_length = max(0.20, self.dist - cfg["reach"] + cfg["extra"])
-                        self.closing = False
-                        self.target_world = None
-                        self.go("SEAT")
-                    else:
-                        self.avoid_world_yaw = None
-                        self.drive(0.0, clamp(1.1 * raw_err, 0.45))
-                elif self.dist > 1.30 and self.target_world is not None:
-                    if not self.steer_avoid(*self.target_world, 0.45):
-                        self.drive(0.0, 0.0)
-                        self.detour("APPROACH", forced=True)
-                else:
-                    self.avoid_world_yaw = None
-                    self.drive(0.20, clamp(1.35 * raw_err, 0.50))
+                self.cylinder_approach(obj)
                 return
             if obj:
                 self.lost = 0
@@ -673,7 +809,9 @@ class VisualPusher(Node):
             if self.ahead() < clear and t < 8.0:
                 self.drive(0.0, 0.40 * self.turn)
             else:
-                self.bay_mid = None; self.bay_span = 0.0; self.go("SCAN_AFTER_GRAB")
+                self.bay_mid = None
+                self.bay_span = 0.0
+                self.go("SCAN_AFTER_GRAB")
 
         elif self.state == "SCAN_AFTER_GRAB":
             if self.bay_mid is not None and (
@@ -766,9 +904,11 @@ class VisualPusher(Node):
                         f"PUSH sliver timeout (span={self.bay_span:.2f}) -> DETOUR")
                     self.push_t0 = self.now()
                     self.detour("PUSH", forced=True)
-                elif self.center_ahead() < 0.50:
+                elif self.center_ahead() < 0.50 and gap_mid > 1.35:
                     if not self.steer_avoid(mx, my, 0.40):
                         self.detour("PUSH", forced=True)
+                elif self.center_ahead() < 0.50:
+                    self.drive(0.14, clamp(-0.6 * float(strip["cx_norm"]) if strip is not None else 0.25 * self.open_side(), 0.35))
                 elif strip is not None:
                     raw_err = -0.6 * float(strip["cx_norm"])
                     self.heading_err = raw_err
@@ -810,6 +950,8 @@ class VisualPusher(Node):
                         f"PUSH timeout far from bay: gap={gap:.2f} -> DETOUR")
                     self.push_t0 = self.now()
                     self.detour("PUSH", forced=True)
+            elif self.target == "cylinder" and abs(side) < 0.45 and progress > -1.4:
+                self.drive(0.18, clamp(0.8 * head_err - 0.5 * side, 0.35))
             elif gap > 0.50 and self.ahead() < HARD_STOP and not bay_mouth:
                 self.detour("PUSH", forced=True)
             elif not self.steer_avoid(*goal, 0.50):
@@ -965,6 +1107,7 @@ class VisualPusher(Node):
                     self.search_dir, self.detour_from = 1.0, None
                     self.search_t0 = None
                     self.closing = False
+                    self.target_world = None
                     self.go("SPIN_180")
                 else:
                     self.go("DONE")
